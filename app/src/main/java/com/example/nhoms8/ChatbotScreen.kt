@@ -41,11 +41,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,8 +85,10 @@ import androidx.compose.ui.unit.sp
 import com.example.nhoms8.core.designsystem.GlassCard
 import com.example.nhoms8.core.designsystem.OrganicBackground
 import com.example.nhoms8.core.designsystem.SpendlyButton
+import com.example.nhoms8.core.designsystem.SpendlyButtonStyle
 import com.example.nhoms8.core.designsystem.spendlyGlassSurface
 import com.example.nhoms8.feature.chatbot.FinSproutAnimatedAvatar
+import com.example.nhoms8.model.ChatDisbursementProposal
 import com.example.nhoms8.model.ChatExpenseProposal
 import com.example.nhoms8.model.ChatMessage
 import com.example.nhoms8.model.ChatReminderProposal
@@ -98,8 +104,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.rememberHazeState
 
 internal val FIN_SPROUT_QUICK_PROMPTS = listOf(
-    "📊 Tình hình quỹ tháng này thế nào?"
-
+    "📊 Tình hình quỹ tháng này thế nào?",
+    "💸 Giải ngân 300k chia đều cả nhóm"
 )
 
 /**
@@ -118,7 +124,9 @@ fun ChatbotScreen(
     onConfirmExpense: (String) -> Unit = {},
     onClearChat: () -> Unit = {},
     activeGroupName: String? = null,
-    onScanReceiptClick: (() -> Unit)? = null
+    onScanReceiptClick: (() -> Unit)? = null,
+    onConfirmDisbursement: (String) -> Unit = {},
+    onEditDisbursement: (ChatDisbursementProposal) -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.spendlyColors
@@ -229,7 +237,9 @@ fun ChatbotScreen(
                 compact = false,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxWidth(),
+                onConfirmDisbursement = onConfirmDisbursement,
+                onEditDisbursement = onEditDisbursement
             )
 
             // ====================== 3. GỢI Ý NHANH ======================
@@ -308,7 +318,9 @@ internal fun FinSproutMessageList(
     hazeState: HazeState?,
     modifier: Modifier = Modifier,
     showIntroCard: Boolean = true,
-    compact: Boolean = false
+    compact: Boolean = false,
+    onConfirmDisbursement: (String) -> Unit = {},
+    onEditDisbursement: (ChatDisbursementProposal) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val horizontalPad = if (compact) 12.dp else 16.dp
@@ -342,7 +354,9 @@ internal fun FinSproutMessageList(
                     message = message,
                     onConfirmExpense = onConfirmExpense,
                     hazeState = hazeState,
-                    compact = compact
+                    compact = compact,
+                    onConfirmDisbursement = onConfirmDisbursement,
+                    onEditDisbursement = onEditDisbursement
                 )
             }
         }
@@ -562,7 +576,9 @@ private fun BotMessageBubble(
     message: ChatMessage,
     onConfirmExpense: (String) -> Unit,
     hazeState: HazeState?,
-    compact: Boolean
+    compact: Boolean,
+    onConfirmDisbursement: (String) -> Unit = {},
+    onEditDisbursement: (ChatDisbursementProposal) -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.spendlyColors
@@ -627,6 +643,16 @@ private fun BotMessageBubble(
                             Toast.LENGTH_SHORT
                         ).show()
                     },
+                    hazeState = hazeState
+                )
+            }
+
+            message.disbursementProposal?.let { disbursement ->
+                Spacer(modifier = Modifier.height(8.dp))
+                DisbursementActionCard(
+                    proposal = disbursement,
+                    onConfirm = { onConfirmDisbursement(message.id) },
+                    onEdit = { onEditDisbursement(disbursement) },
                     hazeState = hazeState
                 )
             }
@@ -809,6 +835,246 @@ private fun ReminderActionCard(
                 leadingIcon = Icons.Rounded.ContentCopy,
                 height = 36.dp
             )
+        }
+    }
+}
+
+@Composable
+private fun DisbursementActionCard(
+    proposal: ChatDisbursementProposal,
+    onConfirm: () -> Unit,
+    onEdit: () -> Unit,
+    hazeState: HazeState?
+) {
+    val colors = MaterialTheme.spendlyColors
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        hazeState = hazeState,
+        shape = SpendlyShapeTokens.CardSmall,
+        tintColor = if (proposal.isConfirmed) {
+            colors.mintContainer.copy(alpha = if (colors.isDark) 0.40f else 0.72f)
+        } else {
+            colors.glassContainer
+        },
+        contentPadding = PaddingValues(13.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (proposal.isConfirmed) colors.mintContainer else colors.lavenderContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = if (proposal.isConfirmed) colors.mintDeep else colors.onLavenderContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = proposal.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Quỹ nguồn: ${proposal.fundAccountNumber}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Text(
+                text = proposal.totalAmountFormatted,
+                style = SpendlyTextStyles.moneyMedium,
+                color = if (proposal.isConfirmed) colors.mintDeep else colors.deepLavender
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = colors.lavenderContainer.copy(alpha = if (colors.isDark) 0.20f else 0.42f),
+            border = BorderStroke(1.dp, colors.divider),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                proposal.recipients.forEach { recipient ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = recipient.memberName,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (recipient.bankAccountNumber.isNotBlank()) {
+                                    "TK: ${recipient.bankAccountNumber}"
+                                } else {
+                                    "Chưa liên kết TK MockBank"
+                                },
+                                fontSize = 11.sp,
+                                color = if (recipient.bankAccountNumber.isNotBlank()) colors.textMuted else colors.coralDeep,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = recipient.amountFormatted,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = colors.divider.copy(alpha = 0.7f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Tổng giải ngân (${proposal.recipients.size} người)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted
+                    )
+                    Text(
+                        text = proposal.totalAmountFormatted,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (proposal.isConfirmed) colors.mintDeep else colors.deepLavender
+                    )
+                }
+            }
+        }
+
+        if (!proposal.errorMessage.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.coralContainer.copy(alpha = if (colors.isDark) 0.35f else 0.85f),
+                border = BorderStroke(1.dp, colors.coralDeep.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = colors.coralDeep,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = proposal.errorMessage,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = colors.coralDeep,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (proposal.isConfirmed) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (proposal.batchId.isNotBlank()) {
+                    Text(
+                        text = "Mã lô: ${proposal.batchId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mintDeep,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(SpendlyShapeTokens.Pill)
+                        .background(colors.mintContainer)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = colors.mintDeep,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Đã giải ngân",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.mintDeep
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SpendlyButton(
+                    text = if (proposal.isProcessing) "Đang giải ngân..." else "Tiến hành giải ngân",
+                    onClick = onConfirm,
+                    style = SpendlyButtonStyle.PRIMARY,
+                    enabled = !proposal.isProcessing,
+                    isLoading = proposal.isProcessing,
+                    height = 38.dp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                SpendlyButton(
+                    text = "Chỉnh sửa bảng",
+                    onClick = onEdit,
+                    style = SpendlyButtonStyle.OUTLINED,
+                    enabled = !proposal.isProcessing,
+                    leadingIcon = Icons.Rounded.Edit,
+                    height = 36.dp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

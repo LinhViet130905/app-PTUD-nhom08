@@ -163,6 +163,32 @@ data class ChatReminderProposal(
 )
 
 /**
+ * Một thành viên nhận tiền trong bảng đề xuất giải ngân quỹ nhóm từ FinSprout AI
+ */
+data class ChatDisbursementRecipient(
+    val userId: String = "",
+    val memberName: String,
+    val bankAccountNumber: String = "",
+    val amount: Long,
+    val amountFormatted: String
+)
+
+/**
+ * Thẻ bảng đề xuất giải ngân quỹ nhóm từ tài khoản MockBank chung về tài khoản thành viên
+ */
+data class ChatDisbursementProposal(
+    val title: String,
+    val totalAmount: Long,
+    val totalAmountFormatted: String,
+    val fundAccountNumber: String = "ACC_STORE_MAIN",
+    val recipients: List<ChatDisbursementRecipient>,
+    val isConfirmed: Boolean = false,
+    val isProcessing: Boolean = false,
+    val batchId: String = "",
+    val errorMessage: String? = null
+)
+
+/**
  * Tin nhắn trong cuộc trò chuyện với Trợ lý FinSprout AI
  */
 data class ChatMessage(
@@ -171,5 +197,6 @@ data class ChatMessage(
     val isFromUser: Boolean,
     val timestampFormatted: String = "Vừa xong",
     val expenseProposal: ChatExpenseProposal? = null,
-    val reminderProposal: ChatReminderProposal? = null
+    val reminderProposal: ChatReminderProposal? = null,
+    val disbursementProposal: ChatDisbursementProposal? = null
 )

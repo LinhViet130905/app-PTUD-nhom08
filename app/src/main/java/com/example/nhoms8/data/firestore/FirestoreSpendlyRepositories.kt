@@ -297,6 +297,83 @@ class FirestoreSpendlyRepository(
         }
     }
 
+    override suspend fun updateLinkedBankAccount(
+        uid: String,
+        bankAccountNumber: String,
+        bankOwnerName: String
+    ): Result<Unit> = runCatchingSuspend {
+        require(uid.isNotBlank()) { "UID người dùng không được để trống" }
+        val trimmedAccount = bankAccountNumber.trim()
+        val trimmedOwner = bankOwnerName.trim()
+        val now = clock()
+
+        val db = firestore
+        if (db == null) {
+            memoryMutex.withLock {
+                val state = memoryDb.value
+                val existing = state.users[uid]
+                val updatedUser = if (existing == null) {
+                    SpendlyUser(
+                        uid = uid,
+                        fullName = "Thành viên Spendly",
+                        createdAtMillis = now,
+                        updatedAtMillis = now,
+                        isActive = true,
+                        bankAccountNumber = trimmedAccount,
+                        bankOwnerName = trimmedOwner
+                    )
+                } else {
+                    existing.copy(
+                        bankAccountNumber = trimmedAccount,
+                        bankOwnerName = trimmedOwner,
+                        updatedAtMillis = now
+                    )
+                }
+
+                val updatedMembersByGroup = state.members.mapValues { (_, groupMembers) ->
+                    val existingMember = groupMembers[uid]
+                    if (existingMember == null) {
+                        groupMembers
+                    } else {
+                        groupMembers + (uid to existingMember.copy(
+                            bankAccountNumber = trimmedAccount,
+                            bankOwnerName = trimmedOwner
+                        ))
+                    }
+                }
+
+                memoryDb.value = state.copy(
+                    users = state.users + (uid to updatedUser),
+                    members = updatedMembersByGroup
+                )
+            }
+        } else {
+            val userRef = db.collection(COLLECTION_USERS).document(uid)
+            val snapshot = userRef.get().await()
+            val updates = mutableMapOf<String, Any>(
+                "bankAccountNumber" to trimmedAccount,
+                "bankOwnerName" to trimmedOwner,
+                "updatedAtMillis" to now
+            )
+            if (!snapshot.exists()) {
+                updates["uid"] = uid
+                updates["fullName"] = "Thành viên Spendly"
+                updates["createdAtMillis"] = now
+                updates["isActive"] = true
+            }
+            userRef.set(updates, SetOptions.merge()).await()
+
+            propagateOwnerProfileToJoinedGroups(
+                db = db,
+                uid = uid,
+                memberUpdates = mapOf(
+                    "bankAccountNumber" to trimmedAccount,
+                    "bankOwnerName" to trimmedOwner
+                )
+            )
+        }
+    }
+
     private suspend fun propagateOwnerProfileToJoinedGroups(
         db: FirebaseFirestore,
         uid: String,
@@ -558,6 +635,11 @@ class FirestoreSpendlyRepository(
         if (db == null) {
             memoryMutex.withLock {
                 val state = memoryDb.value
+                val existingUser = state.users[owner.uid]
+                val resolvedBankAccount = owner.bankAccountNumber.trim()
+                    .ifBlank { existingUser?.bankAccountNumber.orEmpty() }
+                val resolvedBankOwner = owner.bankOwnerName.trim()
+                    .ifBlank { existingUser?.bankOwnerName.orEmpty() }
                 val groupId = newId("grp")
                 val inviteCode = generateUniqueInviteCodeInMemory(state.invitations.keys)
                 val group = SpendlyGroup(
@@ -583,7 +665,9 @@ class FirestoreSpendlyRepository(
                     joinedAtMillis = now,
                     status = STATUS_ACTIVE,
                     nickname = "",
-                    canAddExpense = true
+                    canAddExpense = true,
+                    bankAccountNumber = resolvedBankAccount,
+                    bankOwnerName = resolvedBankOwner
                 )
                 val ownerBalance = MemberBalance(
                     userId = owner.uid,
@@ -633,6 +717,15 @@ class FirestoreSpendlyRepository(
             val groupRef = db.collection(COLLECTION_GROUPS).document()
             val groupId = groupRef.id
             val inviteCode = generateUniqueInviteCodeFirestore(db)
+            val existingUser = if (owner.bankAccountNumber.isBlank() || owner.bankOwnerName.isBlank()) {
+                loadUserProfileBestEffort(db, owner.uid)
+            } else {
+                null
+            }
+            val resolvedBankAccount = owner.bankAccountNumber.trim()
+                .ifBlank { existingUser?.bankAccountNumber.orEmpty() }
+            val resolvedBankOwner = owner.bankOwnerName.trim()
+                .ifBlank { existingUser?.bankOwnerName.orEmpty() }
 
             val group = SpendlyGroup(
                 groupId = groupId,
@@ -657,7 +750,9 @@ class FirestoreSpendlyRepository(
                 joinedAtMillis = now,
                 status = STATUS_ACTIVE,
                 nickname = "",
-                canAddExpense = true
+                canAddExpense = true,
+                bankAccountNumber = resolvedBankAccount,
+                bankOwnerName = resolvedBankOwner
             )
             val ownerBalance = MemberBalance(
                 userId = owner.uid,
@@ -737,6 +832,14 @@ class FirestoreSpendlyRepository(
                     return@withLock group
                 }
 
+                val linkedUser = state.users[user.uid]
+                val resolvedBankAccount = user.bankAccountNumber.trim()
+                    .ifBlank { linkedUser?.bankAccountNumber.orEmpty() }
+                    .ifBlank { existingMember?.bankAccountNumber.orEmpty() }
+                val resolvedBankOwner = user.bankOwnerName.trim()
+                    .ifBlank { linkedUser?.bankOwnerName.orEmpty() }
+                    .ifBlank { existingMember?.bankOwnerName.orEmpty() }
+
                 val joinedMember = (existingMember ?: SpendlyGroupMember(userId = user.uid)).copy(
                     displayName = displayName,
                     initials = computeInitials(displayName),
@@ -744,7 +847,9 @@ class FirestoreSpendlyRepository(
                     role = existingMember?.role?.takeIf { it == GroupRole.OWNER } ?: GroupRole.MEMBER,
                     joinedAtMillis = now,
                     status = STATUS_ACTIVE,
-                    canAddExpense = existingMember?.role != GroupRole.VIEWER
+                    canAddExpense = existingMember?.role != GroupRole.VIEWER,
+                    bankAccountNumber = resolvedBankAccount,
+                    bankOwnerName = resolvedBankOwner
                 )
                 val updatedMembers = groupMembers + (user.uid to joinedMember)
                 val activeMemberIds = updatedMembers.values
@@ -830,6 +935,18 @@ class FirestoreSpendlyRepository(
                 return@runCatchingSuspend group
             }
 
+            val linkedUser = if (user.bankAccountNumber.isBlank() || user.bankOwnerName.isBlank()) {
+                loadUserProfileBestEffort(db, user.uid)
+            } else {
+                null
+            }
+            val resolvedBankAccount = user.bankAccountNumber.trim()
+                .ifBlank { linkedUser?.bankAccountNumber.orEmpty() }
+                .ifBlank { existingMember?.bankAccountNumber.orEmpty() }
+            val resolvedBankOwner = user.bankOwnerName.trim()
+                .ifBlank { linkedUser?.bankOwnerName.orEmpty() }
+                .ifBlank { existingMember?.bankOwnerName.orEmpty() }
+
             val joinedMember = (existingMember ?: SpendlyGroupMember(userId = user.uid)).copy(
                 displayName = displayName,
                 initials = computeInitials(displayName),
@@ -837,7 +954,9 @@ class FirestoreSpendlyRepository(
                 role = existingMember?.role?.takeIf { it == GroupRole.OWNER } ?: GroupRole.MEMBER,
                 joinedAtMillis = now,
                 status = STATUS_ACTIVE,
-                canAddExpense = existingMember?.role != GroupRole.VIEWER
+                canAddExpense = existingMember?.role != GroupRole.VIEWER,
+                bankAccountNumber = resolvedBankAccount,
+                bankOwnerName = resolvedBankOwner
             )
             val activeIds = (existingMap + (user.uid to joinedMember)).values
                 .filter { it.status == STATUS_ACTIVE }
@@ -1215,6 +1334,11 @@ class FirestoreSpendlyRepository(
                     .ifBlank { groupMembers[requestUserId]?.displayName.orEmpty() }
                     .ifBlank { "Thành viên" }
                 val existingMember = groupMembers[requestUserId]
+                val linkedUser = state.users[requestUserId]
+                val resolvedBankAccount = linkedUser?.bankAccountNumber.orEmpty()
+                    .ifBlank { existingMember?.bankAccountNumber.orEmpty() }
+                val resolvedBankOwner = linkedUser?.bankOwnerName.orEmpty()
+                    .ifBlank { existingMember?.bankOwnerName.orEmpty() }
                 val joinedMember = (existingMember ?: SpendlyGroupMember(userId = requestUserId)).copy(
                     displayName = memberName,
                     initials = existingRequest.initials.ifBlank { computeInitials(memberName) },
@@ -1222,7 +1346,9 @@ class FirestoreSpendlyRepository(
                     role = existingMember?.role?.takeIf { it == GroupRole.OWNER } ?: GroupRole.MEMBER,
                     joinedAtMillis = now,
                     status = STATUS_ACTIVE,
-                    canAddExpense = existingMember?.role != GroupRole.VIEWER
+                    canAddExpense = existingMember?.role != GroupRole.VIEWER,
+                    bankAccountNumber = resolvedBankAccount,
+                    bankOwnerName = resolvedBankOwner
                 )
                 val updatedMembers = groupMembers + (requestUserId to joinedMember)
                 val activeMemberIds = updatedMembers.values
@@ -1322,6 +1448,11 @@ class FirestoreSpendlyRepository(
                 .ifBlank { membersMap[requestUserId]?.displayName.orEmpty() }
                 .ifBlank { "Thành viên" }
             val existingMember = membersMap[requestUserId]
+            val linkedUser = loadUserProfileBestEffort(db, requestUserId)
+            val resolvedBankAccount = linkedUser?.bankAccountNumber.orEmpty()
+                .ifBlank { existingMember?.bankAccountNumber.orEmpty() }
+            val resolvedBankOwner = linkedUser?.bankOwnerName.orEmpty()
+                .ifBlank { existingMember?.bankOwnerName.orEmpty() }
             val joinedMember = (existingMember ?: SpendlyGroupMember(userId = requestUserId)).copy(
                 displayName = memberName,
                 initials = existingRequest.initials.ifBlank { computeInitials(memberName) },
@@ -1329,7 +1460,9 @@ class FirestoreSpendlyRepository(
                 role = existingMember?.role?.takeIf { it == GroupRole.OWNER } ?: GroupRole.MEMBER,
                 joinedAtMillis = now,
                 status = STATUS_ACTIVE,
-                canAddExpense = existingMember?.role != GroupRole.VIEWER
+                canAddExpense = existingMember?.role != GroupRole.VIEWER,
+                bankAccountNumber = resolvedBankAccount,
+                bankOwnerName = resolvedBankOwner
             )
             val activeIds = (membersMap + (requestUserId to joinedMember)).values
                 .filter { it.status == STATUS_ACTIVE }
@@ -3976,6 +4109,21 @@ class FirestoreSpendlyRepository(
         return randomInviteCode()
     }
 
+    private suspend fun loadUserProfileBestEffort(
+        db: FirebaseFirestore,
+        uid: String
+    ): SpendlyUser? {
+        if (uid.isBlank()) return null
+        return try {
+            val snap = db.collection(COLLECTION_USERS).document(uid).get().await()
+            if (snap.exists()) snap.toSpendlyUser() else null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // ==================== FIRESTORE MAPPING ====================
 
     private fun SpendlyUser.toFirestoreMap(): Map<String, Any> = mapOf(
@@ -3986,7 +4134,9 @@ class FirestoreSpendlyRepository(
         "avatarUrl" to avatarUrl,
         "createdAtMillis" to createdAtMillis,
         "updatedAtMillis" to updatedAtMillis,
-        "isActive" to isActive
+        "isActive" to isActive,
+        "bankAccountNumber" to bankAccountNumber,
+        "bankOwnerName" to bankOwnerName
     )
 
     private fun DocumentSnapshot.toSpendlyUser(): SpendlyUser = SpendlyUser(
@@ -3997,7 +4147,9 @@ class FirestoreSpendlyRepository(
         avatarUrl = getString("avatarUrl").orEmpty(),
         createdAtMillis = longValue("createdAtMillis"),
         updatedAtMillis = longValue("updatedAtMillis"),
-        isActive = getBoolean("isActive") ?: true
+        isActive = getBoolean("isActive") ?: true,
+        bankAccountNumber = getString("bankAccountNumber").orEmpty(),
+        bankOwnerName = getString("bankOwnerName").orEmpty()
     )
 
     private fun SpendlyNotification.toFirestoreMap(): Map<String, Any> = mapOf(
@@ -4032,7 +4184,8 @@ class FirestoreSpendlyRepository(
         "monthlyBudgetLimit" to monthlyBudgetLimit,
         "createdAtMillis" to createdAtMillis,
         "status" to status,
-        "memberIds" to memberIds
+        "memberIds" to memberIds,
+        "fundBankAccountNumber" to fundBankAccountNumber
     )
 
     private fun DocumentSnapshot.toSpendlyGroup(): SpendlyGroup {
@@ -4051,7 +4204,8 @@ class FirestoreSpendlyRepository(
             monthlyBudgetLimit = longValue("monthlyBudgetLimit", 10_000_000L),
             createdAtMillis = longValue("createdAtMillis"),
             status = getString("status").orEmpty().ifBlank { STATUS_ACTIVE },
-            memberIds = rawMemberIds
+            memberIds = rawMemberIds,
+            fundBankAccountNumber = getString("fundBankAccountNumber").orEmpty().ifBlank { "ACC_STORE_MAIN" }
         )
     }
 
@@ -4064,7 +4218,9 @@ class FirestoreSpendlyRepository(
         "joinedAtMillis" to joinedAtMillis,
         "status" to status,
         "nickname" to nickname,
-        "canAddExpense" to canAddExpense
+        "canAddExpense" to canAddExpense,
+        "bankAccountNumber" to bankAccountNumber,
+        "bankOwnerName" to bankOwnerName
     )
 
     private fun DocumentSnapshot.toSpendlyGroupMember(): SpendlyGroupMember = SpendlyGroupMember(
@@ -4076,7 +4232,9 @@ class FirestoreSpendlyRepository(
         joinedAtMillis = longValue("joinedAtMillis"),
         status = getString("status").orEmpty().ifBlank { STATUS_ACTIVE },
         nickname = getString("nickname").orEmpty(),
-        canAddExpense = getBoolean("canAddExpense") ?: true
+        canAddExpense = getBoolean("canAddExpense") ?: true,
+        bankAccountNumber = getString("bankAccountNumber").orEmpty(),
+        bankOwnerName = getString("bankOwnerName").orEmpty()
     )
 
     private fun SpendlyExpense.toFirestoreMap(): Map<String, Any> = mapOf(

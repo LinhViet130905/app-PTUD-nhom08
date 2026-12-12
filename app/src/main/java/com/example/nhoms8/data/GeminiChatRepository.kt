@@ -5,8 +5,11 @@ import android.util.Base64
 import android.util.Log
 import com.example.nhoms8.BuildConfig
 import com.example.nhoms8.ExpenseCategory
+import com.example.nhoms8.algorithm.FintechAlgorithm
 import com.example.nhoms8.feature.receipt.ReceiptScanParser
 import com.example.nhoms8.feature.receipt.ScannedReceiptResult
+import com.example.nhoms8.model.ChatDisbursementProposal
+import com.example.nhoms8.model.ChatDisbursementRecipient
 import com.example.nhoms8.model.ChatExpenseProposal
 import com.example.nhoms8.model.ChatReminderProposal
 import com.google.ai.client.generativeai.GenerativeModel
@@ -29,6 +32,7 @@ data class GeminiResult(
     val cleanText: String,
     val expenseProposal: ChatExpenseProposal? = null,
     val reminderProposal: ChatReminderProposal? = null,
+    val disbursementProposal: ChatDisbursementProposal? = null,
     val isFromGeminiCloud: Boolean = true
 )
 
@@ -63,6 +67,14 @@ class GeminiChatRepository(
 
         Nhiệm vụ 3: PHÂN TÍCH TÀI CHÍNH, HỎI ĐÁP CÔNG NỢ & MẸO TIẾT KIỆM
         Dựa chính xác vào số liệu trong [NGỮ CẢNH QUỸ NHÓM HIỆN TẠI] (không bịa số liệu), trả lời đúng trọng tâm câu hỏi của người dùng một cách ngắn gọn, dễ hiểu.
+
+        Nhiệm vụ 4: LẬP BẢNG GIẢI NGÂN QUỸ NHÓM
+        Chỉ khi người dùng yêu cầu giải ngân quỹ / chia tiền từ quỹ chung về cho các thành viên (ví dụ: 'Giải ngân 600k chia đều cho Hùng, Linh, Đạt', 'Chia quỹ 400k cho cả nhóm', hoặc 'Giải ngân cho Linh 200k và Bình 150k'):
+        Hãy gửi phản hồi xác nhận ngắn gọn và LUÔN đính kèm khối thẻ giải ngân ở cuối câu trả lời theo đúng định dạng sau:
+        <<<ACTION_DISBURSEMENT>>>
+        {"title":"Giải ngân quỹ nhóm","totalAmount":600000,"recipients":[{"memberName":"Lê Văn Hùng","amount":200000},{"memberName":"Lý Việt Linh","amount":200000},{"memberName":"Nguyễn Phan Tấn Đạt","amount":200000}]}
+        <<<END_ACTION_DISBURSEMENT>>>
+        (Lưu ý: Dùng đúng tên thành viên từ [NGỮ CẢNH QUỸ NHÓM HIỆN TẠI], tổng các "amount" trong "recipients" phải bằng "totalAmount").
     """.trimIndent()
 
     private data class VisionModelSpec(
@@ -312,12 +324,13 @@ class GeminiChatRepository(
     }
 
     /**
-     * Bóc tách các thẻ Action Card (Expense hoặc Reminder) từ phản hồi của Gemini
+     * Bóc tách các thẻ Action Card (Expense, Reminder hoặc Disbursement) từ phản hồi của Gemini
      */
     private fun parseGeminiOutput(rawText: String): GeminiResult {
         var cleanText = rawText
         var expenseProposal: ChatExpenseProposal? = null
         var reminderProposal: ChatReminderProposal? = null
+        var disbursementProposal: ChatDisbursementProposal? = null
 
         // 1. Tìm và bóc tách thẻ ACTION_EXPENSE
         val expenseRegex = Regex("<<<ACTION_EXPENSE>>>\\s*([\\s\\S]*?)\\s*<<<END_ACTION_EXPENSE>>>")
@@ -382,12 +395,248 @@ class GeminiChatRepository(
             cleanText = cleanText.replace(reminderMatch.value, "").trim()
         }
 
+        // 3. Tìm và bóc tách thẻ ACTION_DISBURSEMENT
+        val disbursementRegex = Regex("<<<ACTION_DISBURSEMENT>>>\\s*([\\s\\S]*?)\\s*<<<END_ACTION_DISBURSEMENT>>>")
+        val disbursementMatch = disbursementRegex.find(cleanText)
+        if (disbursementMatch != null) {
+            disbursementProposal = parseDisbursementBlock(disbursementMatch.groupValues[1])
+            cleanText = cleanText.replace(disbursementMatch.value, "").trim()
+        }
+
         return GeminiResult(
             cleanText = cleanText,
             expenseProposal = expenseProposal,
             reminderProposal = reminderProposal,
+            disbursementProposal = disbursementProposal,
             isFromGeminiCloud = true
         )
+    }
+
+    /**
+     * Phân tích JSON khối đề xuất giải ngân thuần Kotlin (không dùng org.json.JSONObject để JVM Unit Test chạy được).
+     */
+    internal fun parseDisbursementBlock(jsonString: String): ChatDisbursementProposal? {
+        val cleaned = jsonString.trim()
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        if (cleaned.isBlank()) return null
+
+        val root = runCatching { PureJsonParser(cleaned).parseValue() as? Map<*, *> }.getOrNull()
+            ?: return null
+
+        val title = (root["title"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+            ?: "Giải ngân quỹ nhóm"
+        val fundAccountNumber = (root["fundAccountNumber"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+            ?: "ACC_STORE_MAIN"
+
+        val recipientsList = root["recipients"] as? List<*> ?: return null
+        val recipients = recipientsList.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val memberName = ((obj["memberName"] ?: obj["name"] ?: obj["recipientName"]) as? String)
+                ?.trim()
+                .orEmpty()
+            val amount = jsonNumberToLong(obj["amount"])
+            if (memberName.isBlank() || amount <= 0L) return@mapNotNull null
+            val userId = (obj["userId"] as? String)?.trim().orEmpty()
+            val bankAccountNumber = ((obj["bankAccountNumber"] ?: obj["toAccount"]) as? String)
+                ?.trim()
+                .orEmpty()
+            ChatDisbursementRecipient(
+                userId = userId,
+                memberName = memberName,
+                bankAccountNumber = bankAccountNumber,
+                amount = amount,
+                amountFormatted = FintechAlgorithm.formatVnd(amount)
+            )
+        }
+        if (recipients.isEmpty()) return null
+
+        val recipientsSum = recipients.sumOf { it.amount }
+        val parsedTotal = jsonNumberToLong(root["totalAmount"])
+        val totalAmount = if (parsedTotal > 0L) parsedTotal else recipientsSum
+
+        return ChatDisbursementProposal(
+            title = title,
+            totalAmount = totalAmount,
+            totalAmountFormatted = FintechAlgorithm.formatVnd(totalAmount),
+            fundAccountNumber = fundAccountNumber,
+            recipients = recipients,
+            isConfirmed = false,
+            isProcessing = false,
+            batchId = "",
+            errorMessage = null
+        )
+    }
+
+    private fun jsonNumberToLong(value: Any?): Long = when (value) {
+        is Long -> value
+        is Int -> value.toLong()
+        is Double -> value.toLong()
+        is Number -> value.toLong()
+        is String -> value.trim().replace(".", "").replace(",", "").toLongOrNull() ?: 0L
+        else -> 0L
+    }
+
+    /**
+     * Bộ phân tích JSON đệ quy thuần Kotlin (không phụ thuộc Android org.json stub).
+     */
+    private class PureJsonParser(private val input: String) {
+        private var pos = 0
+
+        fun parseValue(): Any? {
+            skipWhitespace()
+            if (pos >= input.length) return null
+            return when (val c = input[pos]) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't', 'f' -> parseBoolean()
+                'n' -> parseNull()
+                '-', in '0'..'9' -> parseNumber()
+                else -> throw IllegalArgumentException("Unexpected character '$c' at $pos")
+            }
+        }
+
+        private fun parseObject(): Map<String, Any?> {
+            pos++ // '{'
+            val map = linkedMapOf<String, Any?>()
+            skipWhitespace()
+            if (pos < input.length && input[pos] == '}') {
+                pos++
+                return map
+            }
+            while (pos < input.length) {
+                skipWhitespace()
+                if (pos >= input.length || input[pos] != '"') {
+                    throw IllegalArgumentException("Expected string key at $pos")
+                }
+                val key = parseString()
+                skipWhitespace()
+                if (pos >= input.length || input[pos] != ':') {
+                    throw IllegalArgumentException("Expected ':' at $pos")
+                }
+                pos++
+                val value = parseValue()
+                map[key] = value
+                skipWhitespace()
+                if (pos < input.length && input[pos] == ',') {
+                    pos++
+                    continue
+                }
+                if (pos < input.length && input[pos] == '}') {
+                    pos++
+                    return map
+                }
+                throw IllegalArgumentException("Expected ',' or '}' at $pos")
+            }
+            throw IllegalArgumentException("Unterminated object")
+        }
+
+        private fun parseArray(): List<Any?> {
+            pos++ // '['
+            val list = mutableListOf<Any?>()
+            skipWhitespace()
+            if (pos < input.length && input[pos] == ']') {
+                pos++
+                return list
+            }
+            while (pos < input.length) {
+                list.add(parseValue())
+                skipWhitespace()
+                if (pos < input.length && input[pos] == ',') {
+                    pos++
+                    continue
+                }
+                if (pos < input.length && input[pos] == ']') {
+                    pos++
+                    return list
+                }
+                throw IllegalArgumentException("Expected ',' or ']' at $pos")
+            }
+            throw IllegalArgumentException("Unterminated array")
+        }
+
+        private fun parseString(): String {
+            pos++ // '"'
+            val sb = StringBuilder()
+            while (pos < input.length) {
+                val c = input[pos++]
+                when (c) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        if (pos >= input.length) throw IllegalArgumentException("Unterminated escape")
+                        when (val esc = input[pos++]) {
+                            '"' -> sb.append('"')
+                            '\\' -> sb.append('\\')
+                            '/' -> sb.append('/')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (pos + 4 > input.length) throw IllegalArgumentException("Invalid unicode escape")
+                                val hex = input.substring(pos, pos + 4)
+                                sb.append(hex.toInt(16).toChar())
+                                pos += 4
+                            }
+                            else -> sb.append(esc)
+                        }
+                    }
+                    else -> sb.append(c)
+                }
+            }
+            throw IllegalArgumentException("Unterminated string")
+        }
+
+        private fun parseBoolean(): Boolean {
+            return if (input.startsWith("true", pos)) {
+                pos += 4
+                true
+            } else if (input.startsWith("false", pos)) {
+                pos += 5
+                false
+            } else {
+                throw IllegalArgumentException("Invalid boolean at $pos")
+            }
+        }
+
+        private fun parseNull(): Any? {
+            if (input.startsWith("null", pos)) {
+                pos += 4
+                return null
+            }
+            throw IllegalArgumentException("Invalid null at $pos")
+        }
+
+        private fun parseNumber(): Number {
+            val start = pos
+            if (input[pos] == '-') pos++
+            while (pos < input.length && input[pos] in '0'..'9') pos++
+            var isFloat = false
+            if (pos < input.length && input[pos] == '.') {
+                isFloat = true
+                pos++
+                while (pos < input.length && input[pos] in '0'..'9') pos++
+            }
+            if (pos < input.length && (input[pos] == 'e' || input[pos] == 'E')) {
+                isFloat = true
+                pos++
+                if (pos < input.length && (input[pos] == '+' || input[pos] == '-')) pos++
+                while (pos < input.length && input[pos] in '0'..'9') pos++
+            }
+            val raw = input.substring(start, pos)
+            return if (isFloat) raw.toDouble() else raw.toLong()
+        }
+
+        private fun skipWhitespace() {
+            while (pos < input.length && input[pos].isWhitespace()) {
+                pos++
+            }
+        }
     }
 
     /**

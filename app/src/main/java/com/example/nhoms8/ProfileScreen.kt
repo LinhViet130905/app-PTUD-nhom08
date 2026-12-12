@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -108,7 +109,9 @@ fun ProfileScreen(
     onPersonalHistoryClicked: () -> Unit = {},
     onPersonalBudgetClicked: () -> Unit = {},
     onPersonalDebtsClicked: () -> Unit = {},
-    personalDebtsSummary: String? = null
+    personalDebtsSummary: String? = null,
+    linkedBankSummary: String? = null,
+    onLinkBankClicked: () -> Unit = {}
 ) {
     val colors = MaterialTheme.spendlyColors
     val hazeState = rememberHazeState()
@@ -276,6 +279,18 @@ fun ProfileScreen(
                         subtitle = personalDebtsSummary?.takeIf { it.isNotBlank() }
                             ?: "Kiểm tra khoản cần trả hoặc được hoàn lại",
                         onClick = onPersonalDebtsClicked
+                    )
+
+                    ProfileSectionDivider()
+
+                    ProfileMenuRow(
+                        icon = Icons.Rounded.AccountBalance,
+                        iconBg = colors.sky.copy(alpha = if (colors.isDark) 0.22f else 0.16f),
+                        iconTint = colors.sky,
+                        title = "Ngân hàng liên kết (MockBank)",
+                        subtitle = linkedBankSummary?.takeIf { it.isNotBlank() }
+                            ?: "Liên kết tài khoản MockBank để nhận & giải ngân",
+                        onClick = onLinkBankClicked
                     )
                 }
 

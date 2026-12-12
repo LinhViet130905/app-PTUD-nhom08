@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.nhoms8.data.firestore.FirestoreSpendlyRepository
+import com.example.nhoms8.domain.model.ExpenseParticipant
 import com.example.nhoms8.domain.model.GroupActivity
 import com.example.nhoms8.domain.model.GroupRole
 import com.example.nhoms8.domain.model.JoinRequestSubmissionResult
@@ -17,6 +18,7 @@ import com.example.nhoms8.domain.model.SpendlyIncome
 import com.example.nhoms8.domain.model.SpendlyJoinRequest
 import com.example.nhoms8.domain.model.SpendlyNotification
 import com.example.nhoms8.domain.model.SpendlyUser
+import com.example.nhoms8.domain.model.SplitMethod
 import com.example.nhoms8.domain.repository.GroupRepository
 import com.example.nhoms8.domain.repository.TransactionRepository
 import com.example.nhoms8.domain.repository.UserRepository
@@ -38,6 +40,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -522,6 +526,323 @@ class GroupViewModel @JvmOverloads constructor(
                 onSuccess(updatedUser)
             }.onFailure { error ->
                 val message = error.message ?: "Không thể cập nhật thông tin cá nhân"
+                _operationStatus.update {
+                    it.copy(isSubmitting = false, errorMessage = message)
+                }
+                onError(message)
+            }
+        }
+    }
+
+    /**
+     * Liên kết tài khoản MockBank vào hồ sơ người dùng hiện tại (`users/{uid}`) và đồng bộ sang các nhóm đã tham gia.
+     */
+    fun updateLinkedBankAccount(
+        bankAccountNumber: String,
+        bankOwnerName: String,
+        onSuccess: (SpendlyUser) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val current = _currentUser.value
+        if (current.uid.isBlank()) {
+            val message = "Vui lòng đăng nhập để liên kết tài khoản MockBank"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+        val trimmedAccount = bankAccountNumber.trim()
+        val trimmedOwner = bankOwnerName.trim()
+        if (trimmedAccount.isBlank()) {
+            val message = "Số tài khoản MockBank không được để trống"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+        if (trimmedOwner.isBlank()) {
+            val message = "Tên chủ tài khoản MockBank không được để trống"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+
+        viewModelScope.launch {
+            _operationStatus.update {
+                it.copy(isSubmitting = true, errorMessage = null, successMessage = null)
+            }
+            userRepository.updateLinkedBankAccount(
+                uid = current.uid,
+                bankAccountNumber = trimmedAccount,
+                bankOwnerName = trimmedOwner
+            ).onSuccess {
+                val updatedUser = current.copy(
+                    bankAccountNumber = trimmedAccount,
+                    bankOwnerName = trimmedOwner,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                if (_currentUser.value.uid == updatedUser.uid) {
+                    _currentUser.value = updatedUser
+                }
+                _operationStatus.update {
+                    it.copy(
+                        isSubmitting = false,
+                        errorMessage = null,
+                        successMessage = "Đã liên kết tài khoản MockBank $trimmedAccount"
+                    )
+                }
+                onSuccess(updatedUser)
+            }.onFailure { error ->
+                val message = error.message ?: "Không thể liên kết tài khoản MockBank"
+                _operationStatus.update {
+                    it.copy(isSubmitting = false, errorMessage = message)
+                }
+                onError(message)
+            }
+        }
+    }
+
+    /**
+     * Hủy liên kết tài khoản MockBank khỏi hồ sơ người dùng hiện tại và các nhóm đã tham gia.
+     */
+    fun unlinkBankAccount(
+        onSuccess: (SpendlyUser) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val current = _currentUser.value
+        if (current.uid.isBlank()) {
+            val message = "Vui lòng đăng nhập để hủy liên kết tài khoản MockBank"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+
+        viewModelScope.launch {
+            _operationStatus.update {
+                it.copy(isSubmitting = true, errorMessage = null, successMessage = null)
+            }
+            userRepository.updateLinkedBankAccount(
+                uid = current.uid,
+                bankAccountNumber = "",
+                bankOwnerName = ""
+            ).onSuccess {
+                val updatedUser = current.copy(
+                    bankAccountNumber = "",
+                    bankOwnerName = "",
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                if (_currentUser.value.uid == updatedUser.uid) {
+                    _currentUser.value = updatedUser
+                }
+                _operationStatus.update {
+                    it.copy(
+                        isSubmitting = false,
+                        errorMessage = null,
+                        successMessage = "Đã hủy liên kết tài khoản MockBank"
+                    )
+                }
+                onSuccess(updatedUser)
+            }.onFailure { error ->
+                val message = error.message ?: "Không thể hủy liên kết tài khoản MockBank"
+                _operationStatus.update {
+                    it.copy(isSubmitting = false, errorMessage = message)
+                }
+                onError(message)
+            }
+        }
+    }
+
+    /**
+     * Ghi nhận khoản nạp quỹ sau khi giao dịch QR MockBank đã xác nhận thanh toán.
+     */
+    fun recordFundQrIncome(
+        groupId: String,
+        amountVnd: Long,
+        title: String = "Nạp quỹ qua QR MockBank",
+        note: String = "",
+        transactionId: String = "",
+        payerId: String = _currentUser.value.uid,
+        payerName: String = _currentUser.value.fullName,
+        onSuccess: (SpendlyIncome) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (groupId.isBlank()) {
+            val message = "Không xác định được quỹ nhóm để ghi nhận nạp tiền"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+        if (amountVnd <= 0L) {
+            val message = "Số tiền nạp quỹ phải lớn hơn 0"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+
+        val current = _currentUser.value
+        val resolvedPayerId = payerId.trim().ifBlank { current.uid }.ifBlank { "system" }
+        val resolvedPayerName = payerName.trim().ifBlank { current.fullName }.ifBlank { "Thành viên" }
+        val resolvedCreatedBy = current.uid.ifBlank { resolvedPayerId }
+        val resolvedTitle = title.trim().ifBlank { "Nạp quỹ qua QR MockBank" }
+        val description = buildList {
+            if (transactionId.isNotBlank()) add("Mã GD MockBank: ${transactionId.trim()}")
+            if (note.isNotBlank()) add(note.trim())
+        }.joinToString(" • ")
+        val now = System.currentTimeMillis()
+
+        val income = SpendlyIncome(
+            groupId = groupId,
+            title = resolvedTitle,
+            amount = amountVnd,
+            payerId = resolvedPayerId,
+            payerName = resolvedPayerName,
+            category = SpendlyCategory.OTHER,
+            description = description,
+            incomeDateMillis = now,
+            createdBy = resolvedCreatedBy,
+            createdAtMillis = now,
+            status = RecordStatus.ACTIVE,
+            isFundContribution = true
+        )
+
+        viewModelScope.launch {
+            _operationStatus.update {
+                it.copy(isSubmitting = true, errorMessage = null, successMessage = null)
+            }
+            transactionRepository.createIncome(groupId = groupId, income = income)
+                .onSuccess { savedIncome ->
+                    _operationStatus.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = null,
+                            successMessage = "Đã ghi nhận nạp quỹ ${savedIncome.title}"
+                        )
+                    }
+                    onSuccess(savedIncome)
+                }
+                .onFailure { error ->
+                    val message = error.message ?: "Không thể ghi nhận khoản nạp quỹ"
+                    _operationStatus.update {
+                        it.copy(isSubmitting = false, errorMessage = message)
+                    }
+                    onError(message)
+                }
+        }
+    }
+
+    /**
+     * Ghi nhận khoản chi giải ngân hàng loạt từ quỹ nhóm lên Firestore để trừ số dư quỹ tương ứng.
+     */
+    fun recordFundDisbursement(
+        groupId: String,
+        title: String,
+        totalAmountVnd: Long,
+        recipientSplits: List<Pair<SpendlyGroupMember, Long>>,
+        batchId: String,
+        actorId: String = _currentUser.value.uid,
+        actorName: String = _currentUser.value.fullName,
+        onSuccess: (SpendlyExpense) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (groupId.isBlank()) {
+            val message = "Không xác định được quỹ nhóm để ghi nhận giải ngân"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+        val cleanBatchId = batchId.trim()
+        if (cleanBatchId.isBlank()) {
+            val message = "Mã đợt giải ngân (batchId) không được để trống"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+        if (totalAmountVnd <= 0L || recipientSplits.isEmpty()) {
+            val message = "Số tiền và danh sách người nhận giải ngân phải hợp lệ"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+        if (recipientSplits.any { it.first.userId.isBlank() || it.second <= 0L }) {
+            val message = "Mỗi thành viên nhận giải ngân cần có mã hợp lệ và số tiền lớn hơn 0"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+
+        val mergedSplits = linkedMapOf<String, Pair<SpendlyGroupMember, Long>>()
+        recipientSplits.forEach { (member, amount) ->
+            val existing = mergedSplits[member.userId]
+            if (existing == null) {
+                mergedSplits[member.userId] = member to amount
+            } else {
+                mergedSplits[member.userId] = existing.first to (existing.second + amount)
+            }
+        }
+        val splitList = mergedSplits.values.toList()
+        val splitsSum = splitList.sumOf { it.second }
+        if (splitsSum != totalAmountVnd) {
+            val message = "Tổng tiền giải ngân ($totalAmountVnd) không khớp tổng chia thành viên ($splitsSum)"
+            _operationStatus.update { it.copy(isSubmitting = false, errorMessage = message) }
+            onError(message)
+            return
+        }
+
+        val current = _currentUser.value
+        val resolvedActorId = actorId.trim().ifBlank { current.uid }.ifBlank { "system" }
+        val resolvedActorName = actorName.trim().ifBlank { current.fullName }.ifBlank { "Thủ quỹ" }
+        val resolvedTitle = title.trim().ifBlank { "Giải ngân quỹ nhóm ($cleanBatchId)" }
+        val detailSummary = splitList.joinToString("; ") { (member, amount) ->
+            val memberName = member.displayName.ifBlank { member.userId }
+            val bankSuffix = if (member.bankAccountNumber.isNotBlank()) " (${member.bankAccountNumber})" else ""
+            "$memberName$bankSuffix: ${formatVndForNote(amount)}"
+        }
+        val description = "Giải ngân quỹ MockBank • Batch: $cleanBatchId • Người nhận: $detailSummary"
+
+        val participants = splitList.map { (member, shareVnd) ->
+            ExpenseParticipant(
+                userId = member.userId,
+                displayName = member.displayName.ifBlank { member.userId },
+                shareAmount = shareVnd,
+                percentage = (shareVnd.toDouble() / totalAmountVnd.toDouble()) * 100.0,
+                paidAmount = shareVnd
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        val expense = SpendlyExpense(
+            groupId = groupId,
+            title = resolvedTitle,
+            amount = totalAmountVnd,
+            category = SpendlyCategory.OTHER,
+            payerId = resolvedActorId,
+            payerName = resolvedActorName,
+            createdBy = resolvedActorId,
+            splitType = SplitMethod.CUSTOM,
+            description = description,
+            expenseDateMillis = now,
+            createdAtMillis = now,
+            updatedAtMillis = now,
+            status = RecordStatus.ACTIVE
+        )
+
+        viewModelScope.launch {
+            _operationStatus.update {
+                it.copy(isSubmitting = true, errorMessage = null, successMessage = null)
+            }
+            transactionRepository.createExpenseWithParticipants(
+                groupId = groupId,
+                expense = expense,
+                participants = participants
+            ).onSuccess { savedExpense ->
+                _operationStatus.update {
+                    it.copy(
+                        isSubmitting = false,
+                        errorMessage = null,
+                        successMessage = "Đã ghi nhận giải ngân ${savedExpense.title}"
+                    )
+                }
+                onSuccess(savedExpense)
+            }.onFailure { error ->
+                val message = error.message ?: "Không thể ghi nhận khoản chi giải ngân"
                 _operationStatus.update {
                     it.copy(isSubmitting = false, errorMessage = message)
                 }
@@ -1052,6 +1373,11 @@ class GroupViewModel @JvmOverloads constructor(
                 }
             }
             return null
+        }
+
+        private fun formatVndForNote(amountVnd: Long): String {
+            val formatted = NumberFormat.getNumberInstance(Locale.forLanguageTag("vi-VN")).format(amountVnd)
+            return "$formatted đ"
         }
 
         val DEFAULT_OFFLINE_USER = SpendlyUser(

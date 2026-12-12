@@ -15,6 +15,7 @@ if (localPropertiesFile.exists()) {
     }
 }
 val geminiApiKey = localProperties.getProperty("GEMINI_API_KEY") ?: ""
+val mockBankBaseUrl = localProperties.getProperty("MOCK_BANK_BASE_URL") ?: ""
 
 android {
     namespace = "com.example.nhoms8"
@@ -30,6 +31,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
+        buildConfigField("String", "MOCK_BANK_BASE_URL", "\"$mockBankBaseUrl\"")
     }
 
     buildTypes {

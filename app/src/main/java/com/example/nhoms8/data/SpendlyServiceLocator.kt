@@ -1,5 +1,6 @@
 package com.example.nhoms8.data
 
+import com.example.nhoms8.data.bank.MockBankRepository
 import com.example.nhoms8.data.firestore.FirestoreSpendlyRepository
 import com.example.nhoms8.domain.repository.BudgetRepository
 import com.example.nhoms8.domain.repository.GroupRepository
@@ -25,6 +26,10 @@ object SpendlyServiceLocator {
 
     val geminiChatRepository: GeminiChatRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         GeminiChatRepository()
+    }
+
+    val mockBankRepository: MockBankRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MockBankRepository()
     }
 
     val userRepository: UserRepository

@@ -232,6 +232,8 @@ fun GroupDetailScreen(
     onOpenFullSettlement: () -> Unit = {},
     onOpenFullReport: () -> Unit = {},
     onOpenBudgets: () -> Unit = {},
+    onOpenFundQr: () -> Unit = {},
+    onOpenDisbursement: () -> Unit = {},
     onLeftGroup: () -> Unit = onBackClick,
     initialTab: GroupDetailTab = GroupDetailTab.OVERVIEW,
     modifier: Modifier = Modifier
@@ -254,6 +256,8 @@ fun GroupDetailScreen(
         onOpenFullSettlement = onOpenFullSettlement,
         onOpenFullReport = onOpenFullReport,
         onOpenBudgets = onOpenBudgets,
+        onOpenFundQr = onOpenFundQr,
+        onOpenDisbursement = onOpenDisbursement,
         onAddManualMember = { name, phone, role ->
             viewModel.addManualMember(groupId = groupId, name = name, phone = phone, role = role)
         },
@@ -306,6 +310,8 @@ fun GroupDetailContent(
     onOpenFullSettlement: () -> Unit = {},
     onOpenFullReport: () -> Unit = {},
     onOpenBudgets: () -> Unit = {},
+    onOpenFundQr: () -> Unit = {},
+    onOpenDisbursement: () -> Unit = {},
     onAddManualMember: (name: String, phone: String, role: GroupRole) -> Unit = { _, _, _ -> },
     onUpdateMemberRole: (userId: String, role: GroupRole, canAddExpense: Boolean) -> Unit = { _, _, _ -> },
     onRemoveOrLeaveMember: (userId: String) -> Unit = {},
@@ -429,7 +435,9 @@ fun GroupDetailContent(
                                 hazeState = hazeState,
                                 pendingApprovalsCount = if (canManageGroup) uiState.pendingJoinRequests.size else 0,
                                 onOpenPendingApprovals = { selectedTab = GroupDetailTab.MEMBERS },
-                                onOpenBudgets = onOpenBudgets
+                                onOpenBudgets = onOpenBudgets,
+                                onOpenFundQr = onOpenFundQr,
+                                onOpenDisbursement = onOpenDisbursement
                             )
                         }
                     }
@@ -884,7 +892,9 @@ private fun OverviewTabContent(
     hazeState: HazeState,
     pendingApprovalsCount: Int = 0,
     onOpenPendingApprovals: () -> Unit = {},
-    onOpenBudgets: () -> Unit = {}
+    onOpenBudgets: () -> Unit = {},
+    onOpenFundQr: () -> Unit = {},
+    onOpenDisbursement: () -> Unit = {}
 ) {
     val colors = MaterialTheme.spendlyColors
 
@@ -1040,6 +1050,34 @@ private fun OverviewTabContent(
             leadingIcon = Icons.Rounded.Savings
         )
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OverviewQuickBankTile(
+                title = "QR Quỹ chung",
+                subtitle = "Nhận nạp quỹ",
+                icon = Icons.Rounded.QrCode2,
+                containerColor = colors.mintContainer,
+                iconTint = colors.mintDeep,
+                tintColor = colors.mintContainer.copy(alpha = if (colors.isDark) 0.35f else 0.65f),
+                hazeState = hazeState,
+                onClick = onOpenFundQr,
+                modifier = Modifier.weight(1f)
+            )
+            OverviewQuickBankTile(
+                title = "Giải ngân quỹ",
+                subtitle = "Chi từ quỹ chung",
+                icon = Icons.Rounded.SwapHoriz,
+                containerColor = colors.lavenderContainer,
+                iconTint = colors.deepLavender,
+                tintColor = colors.lavenderContainer.copy(alpha = if (colors.isDark) 0.42f else 0.72f),
+                hazeState = hazeState,
+                onClick = onOpenDisbursement,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         // Nhật ký hoạt động gần đây
         GlassCard(
             modifier = Modifier.fillMaxWidth(),
@@ -1090,6 +1128,70 @@ private fun OverviewTabContent(
                         ActivityTimelineRow(activity = activity)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewQuickBankTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    containerColor: Color,
+    iconTint: Color,
+    tintColor: Color,
+    hazeState: HazeState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.spendlyColors
+    GlassCard(
+        modifier = modifier
+            .clip(SpendlyShapeTokens.CardMedium)
+            .clickable(onClick = onClick),
+        hazeState = hazeState,
+        shape = SpendlyShapeTokens.CardMedium,
+        tintColor = tintColor,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(SpendlyShapeTokens.CardSmall)
+                    .background(containerColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

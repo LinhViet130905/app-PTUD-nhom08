@@ -65,6 +65,9 @@ import com.example.nhoms8.domain.model.RecordStatus
 import com.example.nhoms8.domain.model.SpendlyCategory
 import com.example.nhoms8.domain.model.SpendlyUser
 import com.example.nhoms8.feature.auth.ForgotPasswordScreen
+import com.example.nhoms8.feature.bank.FundDisbursementScreen
+import com.example.nhoms8.feature.bank.FundQrReceiveScreen
+import com.example.nhoms8.feature.bank.LinkBankAccountScreen
 import com.example.nhoms8.feature.budgets.BudgetManagementScreen
 import com.example.nhoms8.feature.budgets.BudgetViewModel
 import com.example.nhoms8.feature.chatbot.FinSproutChatPopup
@@ -91,6 +94,7 @@ import com.example.nhoms8.feature.transactions.ExpenseDetailScreen
 import com.example.nhoms8.feature.transactions.SplitBillV2Screen
 import com.example.nhoms8.feature.transactions.TransactionViewModel
 import com.example.nhoms8.model.CategoryReportItem
+import com.example.nhoms8.model.ChatDisbursementProposal
 import com.example.nhoms8.model.MemberReportItem
 import com.example.nhoms8.ui.theme.SpendlyAmber
 import com.example.nhoms8.ui.theme.SpendlyCoralDeep
@@ -180,6 +184,7 @@ fun SpendlyNavHost(
 
     // Kết nối SpendTogetherViewModel với repository Firestore dùng chung & đồng bộ phiên Firebase hiện tại
     LaunchedEffect(Unit) {
+        SpendlyServiceLocator.mockBankRepository.init(context)
         spendTogetherViewModel.bindToSpendlyRepository(
             spendlyRepo = SpendlyServiceLocator.spendlyRepository,
             activeGroupIdFlow = SpendlyServiceLocator.activeGroupId
@@ -260,6 +265,15 @@ fun SpendlyNavHost(
     fun startIncomeFlowForActiveGroup() {
         val targetGroupId = resolveOrPromptActiveGroupId() ?: return
         navController.navigate(SpendlyRoutes.addIncome(targetGroupId))
+    }
+
+    fun openChatDisbursementEditor(proposal: ChatDisbursementProposal) {
+        val targetGid = resolveOrPromptActiveGroupId()
+        if (!targetGid.isNullOrBlank()) {
+            spendTogetherViewModel.setPendingDisbursementDraft(proposal)
+            isChatPopupOpen = false
+            navController.navigate(SpendlyRoutes.fundDisbursement(targetGid))
+        }
     }
 
     fun startReceiptScannerForActiveGroup(target: String = "new_expense") {
@@ -727,6 +741,11 @@ fun SpendlyNavHost(
                         else ->
                             "Không có khoản nợ tồn đọng"
                     }
+                    val linkedBankSummary = if (currentUser.bankAccountNumber.isNotBlank()) {
+                        "${currentUser.bankAccountNumber} · ${currentUser.bankOwnerName.ifBlank { currentUser.fullName }}"
+                    } else {
+                        "Chưa liên kết · Chạm để kết nối"
+                    }
 
                     ProfileScreen(
                         userName = displayUserName,
@@ -806,7 +825,20 @@ fun SpendlyNavHost(
                                 navController.navigate(SpendlyRoutes.SETTLEMENT)
                             }
                         },
-                        personalDebtsSummary = personalDebtsSummary
+                        personalDebtsSummary = personalDebtsSummary,
+                        linkedBankSummary = linkedBankSummary,
+                        onLinkBankClicked = {
+                            if (currentUser.uid.isBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    "Vui lòng đăng nhập để liên kết tài khoản ngân hàng",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                navController.navigate(SpendlyRoutes.LOGIN)
+                            } else {
+                                navController.navigate(SpendlyRoutes.LINK_BANK)
+                            }
+                        }
                     )
                 }
 
@@ -1003,8 +1035,140 @@ fun SpendlyNavHost(
                         onOpenBudgets = {
                             navController.navigate(SpendlyRoutes.budgets(groupId))
                         },
+                        onOpenFundQr = {
+                            navController.navigate(SpendlyRoutes.fundQr(groupId))
+                        },
+                        onOpenDisbursement = {
+                            navController.navigate(SpendlyRoutes.fundDisbursement(groupId))
+                        },
                         onLeftGroup = {
                             navController.popBackStack()
+                        }
+                    )
+                }
+
+                // ==================== MOCKBANK LINKING, FUND QR & DISBURSEMENT ====================
+
+                composable(SpendlyRoutes.LINK_BANK) {
+                    LinkBankAccountScreen(
+                        currentUser = currentUser,
+                        mockBankRepository = SpendlyServiceLocator.mockBankRepository,
+                        onBackClicked = {
+                            navController.popBackStack()
+                        },
+                        onAccountLinked = { accountNumber, ownerName, onDone, onError ->
+                            groupViewModel.updateLinkedBankAccount(
+                                bankAccountNumber = accountNumber,
+                                bankOwnerName = ownerName,
+                                onSuccess = { onDone() },
+                                onError = onError
+                            )
+                        },
+                        onUnlinkAccount = { onDone, onError ->
+                            groupViewModel.unlinkBankAccount(
+                                onSuccess = { onDone() },
+                                onError = onError
+                            )
+                        }
+                    )
+                }
+
+                composable(
+                    route = SpendlyRoutes.FUND_QR,
+                    arguments = listOf(
+                        navArgument(SpendlyRoutes.ARG_GROUP_ID) { type = NavType.StringType }
+                    )
+                ) { backStackEntry ->
+                    val groupId = backStackEntry.arguments?.getString(SpendlyRoutes.ARG_GROUP_ID).orEmpty()
+                    val detail by remember(groupId, groupViewModel) {
+                        if (groupId.isNotBlank()) groupViewModel.observeGroupDetail(groupId) else emptyGroupDetailFlow
+                    }.collectAsStateWithLifecycle()
+
+                    FundQrReceiveScreen(
+                        group = detail.group,
+                        mockBankRepository = SpendlyServiceLocator.mockBankRepository,
+                        onBackClicked = {
+                            navController.popBackStack()
+                        },
+                        onPaymentConfirmed = { amountVnd, note, transactionId, onDone, onError ->
+                            groupViewModel.recordFundQrIncome(
+                                groupId = groupId,
+                                amountVnd = amountVnd,
+                                note = note,
+                                transactionId = transactionId,
+                                onSuccess = { onDone() },
+                                onError = onError
+                            )
+                        }
+                    )
+                }
+
+                composable(
+                    route = SpendlyRoutes.FUND_DISBURSEMENT,
+                    arguments = listOf(
+                        navArgument(SpendlyRoutes.ARG_GROUP_ID) { type = NavType.StringType }
+                    )
+                ) { backStackEntry ->
+                    val groupId = backStackEntry.arguments?.getString(SpendlyRoutes.ARG_GROUP_ID).orEmpty()
+                    val detail by remember(groupId, groupViewModel) {
+                        if (groupId.isNotBlank()) groupViewModel.observeGroupDetail(groupId) else emptyGroupDetailFlow
+                    }.collectAsStateWithLifecycle()
+                    val pendingDraft by spendTogetherViewModel.pendingDisbursementDraft.collectAsStateWithLifecycle()
+                    val draftSnapshot = remember { pendingDraft }
+
+                    LaunchedEffect(draftSnapshot) {
+                        if (draftSnapshot != null) {
+                            spendTogetherViewModel.clearPendingDisbursementDraft()
+                        }
+                    }
+
+                    val prefilledTitle = remember(draftSnapshot) { draftSnapshot?.title.orEmpty() }
+                    val prefilledTotalAmount = remember(draftSnapshot) { draftSnapshot?.totalAmount ?: 0L }
+                    val prefilledAmountsByUserId = remember(draftSnapshot, detail.members) {
+                        val draft = draftSnapshot ?: return@remember emptyMap()
+                        val resolved = linkedMapOf<String, Long>()
+                        draft.recipients.forEach { recipient ->
+                            if (recipient.amount <= 0L) return@forEach
+                            val matchedMember = detail.members.firstOrNull { member ->
+                                recipient.userId.isNotBlank() && member.userId == recipient.userId
+                            } ?: detail.members.firstOrNull { member ->
+                                val recipientName = recipient.memberName.trim().lowercase()
+                                val memberName = member.displayName.trim().lowercase()
+                                recipientName.isNotBlank() && (
+                                    memberName == recipientName ||
+                                        memberName.contains(recipientName) ||
+                                        recipientName.contains(memberName)
+                                    )
+                            }
+                            if (matchedMember != null) {
+                                resolved[matchedMember.userId] =
+                                    (resolved[matchedMember.userId] ?: 0L) + recipient.amount
+                            }
+                        }
+                        resolved
+                    }
+
+                    FundDisbursementScreen(
+                        group = detail.group,
+                        members = detail.members,
+                        groupBalanceVnd = detail.groupBalance,
+                        mockBankRepository = SpendlyServiceLocator.mockBankRepository,
+                        prefilledTitle = prefilledTitle,
+                        prefilledTotalAmount = prefilledTotalAmount,
+                        prefilledAmountsByUserId = prefilledAmountsByUserId,
+                        onBackClicked = {
+                            navController.popBackStack()
+                        },
+                        onDisbursementCompleted = { title, totalAmountVnd, recipientSplits, batchId, onDone, onError ->
+                            groupViewModel.recordFundDisbursement(
+                                groupId = groupId,
+                                title = title,
+                                totalAmountVnd = totalAmountVnd,
+                                recipientSplits = recipientSplits,
+                                batchId = batchId,
+                                onSuccess = { onDone() },
+                                onError = onError
+                            )
                         }
                     )
                 }
@@ -1241,7 +1405,9 @@ fun SpendlyNavHost(
                         activeGroupName = resolvedActiveGroupName,
                         onScanReceiptClick = {
                             startReceiptScannerForActiveGroup("chat")
-                        }
+                        },
+                        onConfirmDisbursement = spendTogetherViewModel::confirmChatDisbursement,
+                        onEditDisbursement = ::openChatDisbursementEditor
                     )
                 }
 
@@ -1689,7 +1855,9 @@ fun SpendlyNavHost(
             onScanReceiptClick = {
                 isChatPopupOpen = false
                 startReceiptScannerForActiveGroup("chat_popup")
-            }
+            },
+            onConfirmDisbursement = spendTogetherViewModel::confirmChatDisbursement,
+            onEditDisbursement = ::openChatDisbursementEditor
         )
     }
 

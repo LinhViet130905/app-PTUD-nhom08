@@ -61,6 +61,7 @@ import com.example.nhoms8.FinSproutMessageList
 import com.example.nhoms8.FinSproutQuickPromptRow
 import com.example.nhoms8.core.designsystem.OrganicBackground
 import com.example.nhoms8.core.designsystem.spendlyGlassSurface
+import com.example.nhoms8.model.ChatDisbursementProposal
 import com.example.nhoms8.model.ChatMessage
 import com.example.nhoms8.ui.theme.SpendlyIndigo
 import com.example.nhoms8.ui.theme.SpendlyLavenderDeep
@@ -133,7 +134,9 @@ fun FinSproutChatPopup(
     onConfirmExpense: (String) -> Unit,
     onClearChat: () -> Unit,
     modifier: Modifier = Modifier,
-    onScanReceiptClick: (() -> Unit)? = null
+    onScanReceiptClick: (() -> Unit)? = null,
+    onConfirmDisbursement: (String) -> Unit = {},
+    onEditDisbursement: (ChatDisbursementProposal) -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.spendlyColors
@@ -287,7 +290,9 @@ fun FinSproutChatPopup(
                         compact = true,
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
+                            .fillMaxWidth(),
+                        onConfirmDisbursement = onConfirmDisbursement,
+                        onEditDisbursement = onEditDisbursement
                     )
 
                     // ---------- GỢI Ý NHANH ----------

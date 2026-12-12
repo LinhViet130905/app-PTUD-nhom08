@@ -55,6 +55,11 @@ object SpendlyRoutes {
     // Profile & Account routes
     const val EDIT_PROFILE = "edit_profile"
 
+    // MockBank linking, Fund QR & Disbursement routes
+    const val LINK_BANK = "link_bank"
+    const val FUND_QR = "fund_qr/{$ARG_GROUP_ID}"
+    const val FUND_DISBURSEMENT = "fund_disbursement/{$ARG_GROUP_ID}"
+
     // Legacy & full-view routes kept operational
     const val HISTORY = "history"
     const val REPORTS = "reports"
@@ -87,6 +92,10 @@ object SpendlyRoutes {
     fun settlementV2(groupId: String): String = "settlement_v2/${Uri.encode(groupId)}"
 
     fun budgets(groupId: String): String = "budgets/${Uri.encode(groupId)}"
+
+    fun fundQr(groupId: String): String = "fund_qr/${Uri.encode(groupId)}"
+
+    fun fundDisbursement(groupId: String): String = "fund_disbursement/${Uri.encode(groupId)}"
 
     fun receiptScanner(groupId: String, target: String = "new_expense"): String {
         val safeTarget = target.trim().ifEmpty { "new_expense" }

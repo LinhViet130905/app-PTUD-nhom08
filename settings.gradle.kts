@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "Nhoms 8"
 include(":app")
 include(":lib")
+include(":mock-bank-app")

@@ -36,6 +36,12 @@ interface UserRepository {
         avatarUrl: String? = null
     ): Result<Unit>
 
+    suspend fun updateLinkedBankAccount(
+        uid: String,
+        bankAccountNumber: String,
+        bankOwnerName: String
+    ): Result<Unit>
+
     fun observeNotifications(uid: String): Flow<List<SpendlyNotification>>
 
     suspend fun markNotificationRead(uid: String, notificationId: String): Result<Unit>

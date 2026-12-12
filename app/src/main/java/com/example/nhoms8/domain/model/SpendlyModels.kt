@@ -100,7 +100,9 @@ data class SpendlyUser(
     val avatarUrl: String = "",
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val bankAccountNumber: String = "",
+    val bankOwnerName: String = ""
 )
 
 /**
@@ -118,7 +120,8 @@ data class SpendlyGroup(
     val monthlyBudgetLimit: Long = 10_000_000L,
     val createdAtMillis: Long = 0L,
     val status: String = "ACTIVE",
-    val memberIds: List<String> = emptyList()
+    val memberIds: List<String> = emptyList(),
+    val fundBankAccountNumber: String = "ACC_STORE_MAIN"
 )
 
 /**
@@ -133,7 +136,9 @@ data class SpendlyGroupMember(
     val joinedAtMillis: Long = 0L,
     val status: String = "ACTIVE",
     val nickname: String = "",
-    val canAddExpense: Boolean = true
+    val canAddExpense: Boolean = true,
+    val bankAccountNumber: String = "",
+    val bankOwnerName: String = ""
 )
 
 /**

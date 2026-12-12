@@ -12,6 +12,9 @@ import com.example.nhoms8.data.AuthResult
 import com.example.nhoms8.data.FirebaseAuthRepository
 import com.example.nhoms8.data.GeminiChatRepository
 import com.example.nhoms8.data.SpendTogetherRepository
+import com.example.nhoms8.data.SpendlyServiceLocator
+import com.example.nhoms8.data.bank.DisburseRecipientInput
+import com.example.nhoms8.data.bank.MockBankRepository
 import com.example.nhoms8.data.firestore.FirestoreSpendlyRepository
 import com.example.nhoms8.domain.model.ExpenseParticipant
 import com.example.nhoms8.domain.model.GroupRole
@@ -30,6 +33,8 @@ import com.example.nhoms8.domain.usecase.SplitCalculationEngine
 import com.example.nhoms8.domain.usecase.SplitValidationResult
 import com.example.nhoms8.feature.receipt.ScannedReceiptResult
 import com.example.nhoms8.model.BudgetState
+import com.example.nhoms8.model.ChatDisbursementProposal
+import com.example.nhoms8.model.ChatDisbursementRecipient
 import com.example.nhoms8.model.ChatExpenseProposal
 import com.example.nhoms8.model.ChatMessage
 import com.example.nhoms8.model.ChatReminderProposal
@@ -39,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -49,6 +55,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.text.Normalizer
 
 /**
  * ViewModel trung tâm cho toàn bộ 15 màn hình Jetpack Compose (SpendTogetherViewModel)
@@ -59,7 +66,8 @@ class SpendTogetherViewModel(
     private val repository: SpendTogetherRepository = SpendTogetherRepository(),
     private val firebaseAuthRepository: FirebaseAuthRepository = FirebaseAuthRepository(),
     private val geminiChatRepository: GeminiChatRepository = GeminiChatRepository(),
-    spendlyRepository: FirestoreSpendlyRepository? = null
+    spendlyRepository: FirestoreSpendlyRepository? = null,
+    private val mockBankRepository: MockBankRepository = SpendlyServiceLocator.mockBankRepository
 ) : ViewModel() {
 
     private data class ActiveGroupSnapshot(
@@ -117,6 +125,8 @@ class SpendTogetherViewModel(
         )
     )
     private val _isChatbotTyping = MutableStateFlow(false)
+    private val _pendingDisbursementDraft = MutableStateFlow<ChatDisbursementProposal?>(null)
+    val pendingDisbursementDraft: StateFlow<ChatDisbursementProposal?> = _pendingDisbursementDraft.asStateFlow()
 
     private val _bridgeSlice = combine(
         _activeGroupId,
@@ -638,11 +648,15 @@ class SpendTogetherViewModel(
                         groupContextPrompt = contextPrompt,
                         recentHistory = recentHistory
                     )
+                    val enrichedDisbursement = geminiResult.disbursementProposal?.let { proposal ->
+                        enrichDisbursementProposal(proposal, activeSnapshot)
+                    }
                     val botMessage = ChatMessage(
                         text = geminiResult.cleanText,
                         isFromUser = false,
                         expenseProposal = geminiResult.expenseProposal,
-                        reminderProposal = geminiResult.reminderProposal
+                        reminderProposal = geminiResult.reminderProposal,
+                        disbursementProposal = enrichedDisbursement
                     )
                     _chatMessages.update { it + botMessage }
                     _isChatbotTyping.value = false
@@ -728,8 +742,16 @@ class SpendTogetherViewModel(
     ): String {
         val summary = summarizeGroup(snapshot) ?: return buildLegacyContextPrompt(fallbackBudget)
 
+        val fundAccount = summary.group.fundBankAccountNumber.ifBlank {
+            MockBankRepository.DEFAULT_FUND_ACCOUNT
+        }
         val membersText = if (summary.members.isNotEmpty()) {
-            summary.members.joinToString { "${it.displayName} (${it.role.label})" }
+            summary.members.joinToString { member ->
+                val bankSuffix = member.bankAccountNumber.takeIf { it.isNotBlank() }
+                    ?.let { " [TK: $it]" }
+                    ?: ""
+                "${member.displayName} (${member.role.label})$bankSuffix"
+            }
         } else {
             "Chưa có thành viên"
         }
@@ -757,6 +779,7 @@ class SpendTogetherViewModel(
         return """
             • Nhóm: ${summary.group.name}
             • Mô tả quỹ: ${summary.group.description.ifBlank { "Quỹ chi tiêu nhóm" }}
+            • Tài khoản quỹ chung MockBank: $fundAccount
             • Số dư quỹ hiện tại: ${FintechAlgorithm.formatVnd(summary.availableBalance)}
             • Tổng thu / nạp quỹ: ${FintechAlgorithm.formatVnd(summary.totalIncome)}
             • Đã chi tháng này: ${FintechAlgorithm.formatVnd(summary.totalSpent)} / ${FintechAlgorithm.formatVnd(summary.monthlyLimit)} ($spentPercent%)
@@ -789,25 +812,11 @@ class SpendTogetherViewModel(
         activeSnapshot: ActiveGroupSnapshot = ActiveGroupSnapshot()
     ): ChatMessage {
         val lower = trimmed.lowercase()
+        val normalizedLower = normalizeForMatching(trimmed)
         val groupSummary = summarizeGroup(activeSnapshot)
 
-        // Phân tích tạo khoản chi ("ăn", "uống", "chi", "trả", "k", "đ", "tiền", "mua", "lẩu", "cà phê")
-        val amountRegex = Regex("(\\d+[.,]?\\d*)\\s*(k|nghìn|ngàn|tr|triệu|đ|vnd|đồng)?", RegexOption.IGNORE_CASE)
-        val match = amountRegex.findAll(trimmed).firstOrNull { m ->
-            val unit = m.groupValues[2].lowercase()
-            val numVal = m.groupValues[1].replace(",", "").replace(".", "").toDoubleOrNull() ?: 0.0
-            unit.isNotEmpty() || numVal >= 1000.0
-        }
-        val detectedAmount: Long? = match?.let {
-            val numPart = it.groupValues[1].replace(",", "").replace(".", "").toDoubleOrNull() ?: return@let null
-            val unit = it.groupValues[2].lowercase()
-            when {
-                unit == "k" || unit == "nghìn" || unit == "ngàn" -> (numPart * 1000).toLong()
-                unit == "tr" || unit == "triệu" -> (numPart * 1000000).toLong()
-                numPart < 1000 && unit.isNotEmpty() -> (numPart * 1000).toLong()
-                else -> numPart.toLong()
-            }
-        }
+        val amountMatches = extractAmountMatches(trimmed)
+        val detectedAmount: Long? = amountMatches.firstOrNull()?.amount
 
         val isReminderRequest = lower.contains("nhắc nợ") ||
             lower.contains("đòi nợ") ||
@@ -822,13 +831,23 @@ class SpendTogetherViewModel(
                 lower.contains("nợ nhiều nhất") ||
                 lower.contains("nợ ai")
             )
+        val isDisbursementIntent = !isReminderRequest && !isDebtInquiry && (
+            lower.contains("giải ngân") ||
+                normalizedLower.contains("giai ngan") ||
+                lower.contains("chia quỹ") ||
+                normalizedLower.contains("chia quy") ||
+                lower.contains("chia tiền từ quỹ") ||
+                normalizedLower.contains("chia tien tu quy") ||
+                lower.contains("chuyển từ quỹ") ||
+                normalizedLower.contains("chuyen tu quy")
+            )
         val isTopSpenderOrCategoryInquiry = lower.contains("chi nhiều nhất") ||
             lower.contains("tiêu nhiều nhất") ||
             lower.contains("khoản chi lớn nhất") ||
             lower.contains("danh mục") ||
             lower.contains("thành viên")
 
-        val isExpenseIntent = !isReminderRequest && !isDebtInquiry && (detectedAmount != null && detectedAmount > 0) &&
+        val isExpenseIntent = !isDisbursementIntent && !isReminderRequest && !isDebtInquiry && (detectedAmount != null && detectedAmount > 0) &&
                 (lower.contains("ăn") || lower.contains("uống") || lower.contains("chi") || lower.contains("trả") ||
                         lower.contains("mua") || lower.contains("hết") || lower.contains("tiền") || lower.contains("lẩu") ||
                         lower.contains("phở") || lower.contains("cơm") || lower.contains("cafe") || lower.contains("cà phê") ||
@@ -836,6 +855,15 @@ class SpendTogetherViewModel(
                         lower.contains("đi chợ") || lower.contains("khách sạn") || lower.contains("phòng"))
 
         return when {
+            isDisbursementIntent -> {
+                buildLocalDisbursementMessage(
+                    trimmed = trimmed,
+                    normalizedLower = normalizedLower,
+                    amountMatches = amountMatches,
+                    groupSummary = groupSummary
+                )
+            }
+
             isExpenseIntent -> {
                 val category = when {
                     lower.contains("nhà") || lower.contains("điện") || lower.contains("nước") || lower.contains("mạng") || lower.contains("phòng") || lower.contains("khách sạn") -> ExpenseCategory.HOUSING
@@ -1238,6 +1266,471 @@ class SpendTogetherViewModel(
         }
     }
 
+    fun setPendingDisbursementDraft(proposal: ChatDisbursementProposal) {
+        _pendingDisbursementDraft.value = proposal
+    }
+
+    fun clearPendingDisbursementDraft() {
+        _pendingDisbursementDraft.value = null
+    }
+
+    fun confirmChatDisbursement(messageId: String) {
+        val message = _chatMessages.value.find { it.id == messageId } ?: return
+        val proposal = message.disbursementProposal ?: return
+        if (proposal.isConfirmed || proposal.isProcessing) return
+
+        updateDisbursementProposal(messageId) {
+            it.copy(isProcessing = true, errorMessage = null)
+        }
+
+        viewModelScope.launch {
+            val repo = _spendlyRepo.value
+            val activeGroupId = _activeGroupId.value?.takeIf { it.isNotBlank() }
+            val snapshot = resolveActiveSnapshot()
+            val activeMembers = snapshot.members.filter { it.status == "ACTIVE" }
+            val fundAccount = snapshot.group?.fundBankAccountNumber?.takeIf { it.isNotBlank() }
+                ?: proposal.fundAccountNumber.ifBlank { MockBankRepository.DEFAULT_FUND_ACCOUNT }
+
+            val resolvedRecipients = mutableListOf<ChatDisbursementRecipient>()
+            for (recipient in proposal.recipients) {
+                val matchedMember = activeMembers.firstOrNull {
+                    recipient.userId.isNotBlank() && it.userId == recipient.userId
+                } ?: findMemberByName(recipient.memberName, activeMembers)
+
+                val resolvedUserId = recipient.userId.ifBlank { matchedMember?.userId.orEmpty() }
+                val resolvedName = matchedMember?.displayName?.takeIf { it.isNotBlank() }
+                    ?: recipient.memberName
+                var resolvedAccount = matchedMember?.bankAccountNumber?.trim().orEmpty()
+
+                if (resolvedAccount.isBlank() && repo != null && resolvedUserId.isNotBlank()) {
+                    val userProfile = withTimeoutOrNull(800L) {
+                        repo.observeUserProfile(resolvedUserId).first()
+                    }
+                    resolvedAccount = userProfile?.bankAccountNumber?.trim().orEmpty()
+                }
+                if (resolvedAccount.isBlank()) {
+                    resolvedAccount = recipient.bankAccountNumber.trim()
+                }
+
+                resolvedRecipients += recipient.copy(
+                    userId = resolvedUserId,
+                    memberName = resolvedName,
+                    bankAccountNumber = resolvedAccount,
+                    amountFormatted = FintechAlgorithm.formatVnd(recipient.amount)
+                )
+            }
+
+            if (resolvedRecipients.isEmpty() || resolvedRecipients.any { it.amount <= 0L }) {
+                updateDisbursementProposal(messageId) {
+                    it.copy(
+                        isProcessing = false,
+                        isConfirmed = false,
+                        recipients = resolvedRecipients,
+                        errorMessage = "Danh sách hoặc số tiền giải ngân không hợp lệ"
+                    )
+                }
+                return@launch
+            }
+
+            val missingAccounts = resolvedRecipients
+                .filter { it.bankAccountNumber.isBlank() }
+                .map { it.memberName }
+            if (missingAccounts.isNotEmpty()) {
+                val errorText = "Thành viên ${missingAccounts.joinToString(", ")} chưa liên kết tài khoản MockBank"
+                updateDisbursementProposal(messageId) {
+                    it.copy(
+                        isProcessing = false,
+                        isConfirmed = false,
+                        fundAccountNumber = fundAccount,
+                        recipients = resolvedRecipients,
+                        errorMessage = errorText
+                    )
+                }
+                return@launch
+            }
+
+            val generatedBatchId = "BATCH_${System.currentTimeMillis()}"
+            val bankInputs = resolvedRecipients.map { recipient ->
+                DisburseRecipientInput(
+                    toAccount = recipient.bankAccountNumber,
+                    recipientName = recipient.memberName,
+                    amountVnd = recipient.amount
+                )
+            }
+
+            val disburseResult = mockBankRepository.disburse(
+                batchId = generatedBatchId,
+                fromAccount = fundAccount,
+                pin = MockBankRepository.DEFAULT_FUND_PIN,
+                note = proposal.title,
+                recipients = bankInputs
+            )
+
+            disburseResult.onSuccess { bankResult ->
+                val resolvedBatchId = bankResult.batchId.ifBlank { generatedBatchId }
+                val actualTotalVnd = resolvedRecipients.sumOf { it.amount }
+                val actualTotalFormatted = FintechAlgorithm.formatVnd(actualTotalVnd)
+                val remainingVnd = MockBankRepository.tokensToVnd(bankResult.remainingBalanceTokens)
+                val remainingFormatted = FintechAlgorithm.formatVnd(remainingVnd)
+
+                updateDisbursementProposal(messageId) {
+                    it.copy(
+                        totalAmount = actualTotalVnd,
+                        totalAmountFormatted = actualTotalFormatted,
+                        fundAccountNumber = fundAccount,
+                        recipients = resolvedRecipients,
+                        isConfirmed = true,
+                        isProcessing = false,
+                        batchId = resolvedBatchId,
+                        errorMessage = null
+                    )
+                }
+
+                // Cập nhật quỹ legacy để các màn hình/unit test legacy phản ánh đúng số dư đã chi
+                val legacyActorId = repository.members.value.firstOrNull { it.isLeader }?.id ?: "1"
+                repository.addExpenseAndSplit(
+                    title = proposal.title,
+                    amount = actualTotalVnd,
+                    category = ExpenseCategory.OTHER,
+                    note = "Giải ngân quỹ MockBank • Batch: $resolvedBatchId",
+                    payerId = legacyActorId,
+                    selectedMemberIds = emptyList(),
+                    mode = SplitMode.EXACT
+                )
+
+                var firestoreSyncError: String? = null
+                if (repo != null && activeGroupId != null && activeMembers.isNotEmpty()) {
+                    val mergedSplits = linkedMapOf<String, Pair<SpendlyGroupMember, Long>>()
+                    resolvedRecipients.forEach { recipient ->
+                        val member = activeMembers.firstOrNull {
+                            recipient.userId.isNotBlank() && it.userId == recipient.userId
+                        } ?: findMemberByName(recipient.memberName, activeMembers)
+                        if (member != null) {
+                            val existing = mergedSplits[member.userId]
+                            val newAmount = (existing?.second ?: 0L) + recipient.amount
+                            mergedSplits[member.userId] = member to newAmount
+                        }
+                    }
+
+                    val splitList = mergedSplits.values.toList()
+                    if (splitList.isNotEmpty() && splitList.sumOf { it.second } == actualTotalVnd) {
+                        val creatorMember = activeMembers.firstOrNull {
+                            it.userId == _activeUserUid.value && it.canAddExpense && it.role != GroupRole.VIEWER
+                        } ?: activeMembers.firstOrNull {
+                            it.role == GroupRole.OWNER && it.canAddExpense
+                        } ?: activeMembers.firstOrNull {
+                            it.canAddExpense && it.role != GroupRole.VIEWER
+                        } ?: activeMembers.first()
+
+                        val participants = splitList.map { (member, shareVnd) ->
+                            ExpenseParticipant(
+                                userId = member.userId,
+                                displayName = member.displayName.ifBlank { member.userId },
+                                shareAmount = shareVnd,
+                                percentage = (shareVnd.toDouble() / actualTotalVnd.toDouble()) * 100.0,
+                                paidAmount = shareVnd
+                            )
+                        }
+                        val detailSummary = splitList.joinToString("; ") { (member, shareVnd) ->
+                            val bankSuffix = member.bankAccountNumber.takeIf { it.isNotBlank() }
+                                ?.let { " ($it)" }
+                                ?: ""
+                            "${member.displayName}$bankSuffix: ${FintechAlgorithm.formatVnd(shareVnd)}"
+                        }
+                        val now = System.currentTimeMillis()
+                        val spendlyExpense = SpendlyExpense(
+                            groupId = activeGroupId,
+                            title = proposal.title,
+                            amount = actualTotalVnd,
+                            category = SpendlyCategory.OTHER,
+                            payerId = creatorMember.userId,
+                            payerName = creatorMember.displayName,
+                            createdBy = creatorMember.userId,
+                            splitType = SplitMethod.CUSTOM,
+                            description = "Giải ngân quỹ MockBank • Batch: $resolvedBatchId • Người nhận: $detailSummary",
+                            expenseDateMillis = now,
+                            createdAtMillis = now,
+                            updatedAtMillis = now,
+                            status = RecordStatus.ACTIVE
+                        )
+                        val writeResult = repo.createExpenseWithParticipants(
+                            groupId = activeGroupId,
+                            expense = spendlyExpense,
+                            participants = participants
+                        )
+                        if (writeResult.isFailure) {
+                            firestoreSyncError = writeResult.exceptionOrNull()?.localizedMessage
+                                ?: "Không thể đồng bộ sổ quỹ Firestore"
+                        }
+                    }
+                }
+
+                val recipientLines = resolvedRecipients.joinToString("\n") { r ->
+                    "• ${r.memberName} (${r.bankAccountNumber}): ${r.amountFormatted}"
+                }
+                val syncNote = if (firestoreSyncError != null) {
+                    "\n⚠️ Lưu ý đồng bộ Firestore: $firestoreSyncError"
+                } else {
+                    ""
+                }
+                _chatMessages.update { list ->
+                    list + ChatMessage(
+                        text = buildString {
+                            append("✅ Giải ngân thành công từ quỹ $fundAccount!\n")
+                            append("• Mã lô (Batch): $resolvedBatchId\n")
+                            append("• Tổng chi giải ngân: $actualTotalFormatted (${bankResult.transferCount} giao dịch)\n")
+                            append("$recipientLines\n")
+                            append("• Số dư MockBank còn lại: $remainingFormatted")
+                            append(syncNote)
+                        },
+                        isFromUser = false,
+                        timestampFormatted = "Vừa xong"
+                    )
+                }
+            }.onFailure { error ->
+                val errorText = error.message?.takeIf { it.isNotBlank() }
+                    ?: "Không thể thực hiện giải ngân qua MockBank"
+                updateDisbursementProposal(messageId) {
+                    it.copy(
+                        isProcessing = false,
+                        isConfirmed = false,
+                        fundAccountNumber = fundAccount,
+                        recipients = resolvedRecipients,
+                        errorMessage = errorText
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateDisbursementProposal(
+        messageId: String,
+        transform: (ChatDisbursementProposal) -> ChatDisbursementProposal
+    ) {
+        _chatMessages.update { list ->
+            list.map { msg ->
+                val current = msg.disbursementProposal
+                if (msg.id == messageId && current != null) {
+                    msg.copy(disbursementProposal = transform(current))
+                } else {
+                    msg
+                }
+            }
+        }
+    }
+
+    private fun enrichDisbursementProposal(
+        proposal: ChatDisbursementProposal,
+        snapshot: ActiveGroupSnapshot
+    ): ChatDisbursementProposal {
+        val activeMembers = snapshot.members.filter { it.status == "ACTIVE" }
+        val fundAccount = snapshot.group?.fundBankAccountNumber?.takeIf { it.isNotBlank() }
+            ?: proposal.fundAccountNumber.ifBlank { MockBankRepository.DEFAULT_FUND_ACCOUNT }
+
+        val enrichedRecipients = proposal.recipients.map { recipient ->
+            val matched = activeMembers.firstOrNull {
+                recipient.userId.isNotBlank() && it.userId == recipient.userId
+            } ?: findMemberByName(recipient.memberName, activeMembers)
+            recipient.copy(
+                userId = recipient.userId.ifBlank { matched?.userId.orEmpty() },
+                memberName = matched?.displayName?.takeIf { it.isNotBlank() } ?: recipient.memberName,
+                bankAccountNumber = matched?.bankAccountNumber?.takeIf { it.isNotBlank() }
+                    ?: recipient.bankAccountNumber,
+                amountFormatted = FintechAlgorithm.formatVnd(recipient.amount)
+            )
+        }
+        val total = enrichedRecipients.sumOf { it.amount }.takeIf { it > 0L } ?: proposal.totalAmount
+        return proposal.copy(
+            totalAmount = total,
+            totalAmountFormatted = FintechAlgorithm.formatVnd(total),
+            fundAccountNumber = fundAccount,
+            recipients = enrichedRecipients
+        )
+    }
+
+    private data class ParsedAmountMatch(
+        val range: IntRange,
+        val amount: Long
+    )
+
+    private fun extractAmountMatches(text: String): List<ParsedAmountMatch> {
+        val amountRegex = Regex("(\\d+(?:[.,]\\d+)*)\\s*(k|nghìn|nghin|ngàn|ngan|tr|triệu|trieu|đ|d|vnd|đồng|dong)?", RegexOption.IGNORE_CASE)
+        return amountRegex.findAll(text).mapNotNull { match ->
+            val rawNum = match.groupValues[1]
+            val unit = match.groupValues[2].lowercase()
+            val digitsOnly = rawNum.replace(".", "").replace(",", "").toLongOrNull() ?: return@mapNotNull null
+
+            // Tránh nhận nhầm số trong tên nhóm ("Nhóm 08") khi không có đơn vị tiền và nhỏ hơn 1000
+            if (unit.isEmpty() && digitsOnly < 1000L) return@mapNotNull null
+            if (unit == "d" && rawNum.length <= 2 && digitsOnly < 1000L) return@mapNotNull null
+
+            val isDecimalUnit = (unit == "k" || unit == "nghìn" || unit == "nghin" || unit == "ngàn" || unit == "ngan" || unit == "tr" || unit == "triệu" || unit == "trieu") &&
+                rawNum.count { it == '.' || it == ',' } == 1 &&
+                rawNum.substringAfterLast('.').substringAfterLast(',').length in 1..2
+
+            val numericValue = if (isDecimalUnit) {
+                rawNum.replace(',', '.').toDoubleOrNull() ?: return@mapNotNull null
+            } else {
+                digitsOnly.toDouble()
+            }
+
+            val resolvedAmount = when (unit) {
+                "k", "nghìn", "nghin", "ngàn", "ngan" -> (numericValue * 1000.0).toLong()
+                "tr", "triệu", "trieu" -> (numericValue * 1_000_000.0).toLong()
+                else -> if (numericValue < 1000.0 && unit.isNotEmpty()) {
+                    (numericValue * 1000.0).toLong()
+                } else {
+                    numericValue.toLong()
+                }
+            }
+            if (resolvedAmount <= 0L) null else ParsedAmountMatch(match.range, resolvedAmount)
+        }.toList()
+    }
+
+    private fun buildLocalDisbursementMessage(
+        trimmed: String,
+        normalizedLower: String,
+        amountMatches: List<ParsedAmountMatch>,
+        groupSummary: GroupFinancialSummary?
+    ): ChatMessage {
+        val candidateMembers: List<SpendlyGroupMember> = if (groupSummary != null && groupSummary.members.isNotEmpty()) {
+            groupSummary.members
+        } else {
+            repository.members.value.map { gm ->
+                SpendlyGroupMember(
+                    userId = gm.id,
+                    displayName = gm.name,
+                    initials = gm.initials,
+                    phone = gm.phoneNumber,
+                    role = if (gm.isLeader) GroupRole.OWNER else GroupRole.MEMBER
+                )
+            }
+        }
+
+        if (amountMatches.isEmpty() || candidateMembers.isEmpty()) {
+            return ChatMessage(
+                text = "Bạn muốn giải ngân bao nhiêu và cho những thành viên nào? Hãy nhắn ví dụ: \"Giải ngân 600k chia đều cho Hùng, Linh, Đạt\" hoặc \"Giải ngân cho Linh 200k và Bình 150k\" nhé! 🌱",
+                isFromUser = false
+            )
+        }
+
+        val mentionedMembers = findAllMentionedMembers(trimmed, candidateMembers)
+        val wantsWholeGroup = normalizedLower.contains("ca nhom") ||
+            normalizedLower.contains("tat ca") ||
+            normalizedLower.contains("toan bo") ||
+            normalizedLower.contains("moi nguoi")
+
+        val recipients: List<ChatDisbursementRecipient> = if (amountMatches.size >= 2 && mentionedMembers.size >= 2) {
+            val pairedAmounts = pairMembersWithAmounts(mentionedMembers, amountMatches)
+            if (pairedAmounts != null) {
+                pairedAmounts.map { (member, amount) ->
+                    ChatDisbursementRecipient(
+                        userId = member.userId,
+                        memberName = member.displayName,
+                        bankAccountNumber = member.bankAccountNumber,
+                        amount = amount,
+                        amountFormatted = FintechAlgorithm.formatVnd(amount)
+                    )
+                }
+            } else {
+                val total = amountMatches.first().amount
+                val targets = if (wantsWholeGroup || mentionedMembers.isEmpty()) candidateMembers else mentionedMembers.map { it.first }
+                buildEqualDisbursementRecipients(targets, total)
+            }
+        } else {
+            val total = amountMatches.first().amount
+            val targets = if (wantsWholeGroup || mentionedMembers.isEmpty()) {
+                candidateMembers
+            } else {
+                mentionedMembers.map { it.first }
+            }
+            buildEqualDisbursementRecipients(targets, total)
+        }
+
+        val totalAmount = recipients.sumOf { it.amount }
+        if (recipients.isEmpty() || totalAmount <= 0L) {
+            return ChatMessage(
+                text = "FinSprout chưa xác định được danh sách người nhận giải ngân hợp lệ. Bạn thử ghi rõ tên thành viên và số tiền giúp mình nhé! 🌱",
+                isFromUser = false
+            )
+        }
+
+        val fundAccount = groupSummary?.group?.fundBankAccountNumber?.takeIf { it.isNotBlank() }
+            ?: MockBankRepository.DEFAULT_FUND_ACCOUNT
+        val groupLabel = groupSummary?.group?.name?.takeIf { it.isNotBlank() }
+        val title = if (groupLabel != null) "Giải ngân quỹ $groupLabel" else "Giải ngân quỹ nhóm"
+
+        val proposal = ChatDisbursementProposal(
+            title = title,
+            totalAmount = totalAmount,
+            totalAmountFormatted = FintechAlgorithm.formatVnd(totalAmount),
+            fundAccountNumber = fundAccount,
+            recipients = recipients,
+            isConfirmed = false,
+            isProcessing = false,
+            batchId = "",
+            errorMessage = null
+        )
+
+        return ChatMessage(
+            text = "FinSprout đã lập bảng đề xuất giải ngân từ quỹ $fundAccount! 💸 Bạn kiểm tra số tài khoản từng thành viên và bấm Tiến hành giải ngân hoặc Chỉnh sửa bảng bên dưới nhé:",
+            isFromUser = false,
+            disbursementProposal = proposal
+        )
+    }
+
+    private fun buildEqualDisbursementRecipients(
+        targets: List<SpendlyGroupMember>,
+        totalAmount: Long
+    ): List<ChatDisbursementRecipient> {
+        if (targets.isEmpty() || totalAmount <= 0L) return emptyList()
+        val splits = FintechAlgorithm.calculateEqualSplit(totalAmount, targets.size)
+        return targets.mapIndexed { index, member ->
+            val share = splits.getOrElse(index) { totalAmount / targets.size }
+            ChatDisbursementRecipient(
+                userId = member.userId,
+                memberName = member.displayName,
+                bankAccountNumber = member.bankAccountNumber,
+                amount = share,
+                amountFormatted = FintechAlgorithm.formatVnd(share)
+            )
+        }.filter { it.amount > 0L }
+    }
+
+    private fun pairMembersWithAmounts(
+        mentionedMembers: List<Pair<SpendlyGroupMember, IntRange>>,
+        amountMatches: List<ParsedAmountMatch>
+    ): List<Pair<SpendlyGroupMember, Long>>? {
+        if (mentionedMembers.size < 2 || amountMatches.size < mentionedMembers.size) return null
+
+        // Trường hợp 1: "<Tên> <Số tiền>" (ví dụ: "cho Linh 200k và Bình 150k")
+        val afterPairs = mentionedMembers.mapIndexedNotNull { idx, (member, range) ->
+            val nextMemberStart = mentionedMembers.getOrNull(idx + 1)?.second?.first ?: Int.MAX_VALUE
+            val matchedAmt = amountMatches.firstOrNull { amt ->
+                amt.range.first > range.last && amt.range.last < nextMemberStart
+            }
+            matchedAmt?.let { member to it.amount }
+        }
+        if (afterPairs.size == mentionedMembers.size) return afterPairs
+
+        // Trường hợp 2: "<Số tiền> cho <Tên>" (ví dụ: "200k cho Linh và 150k cho Bình")
+        val beforePairs = mentionedMembers.mapIndexedNotNull { idx, (member, range) ->
+            val prevMemberEnd = mentionedMembers.getOrNull(idx - 1)?.second?.last ?: -1
+            val matchedAmt = amountMatches.lastOrNull { amt ->
+                amt.range.last < range.first && amt.range.first > prevMemberEnd
+            }
+            matchedAmt?.let { member to it.amount }
+        }
+        if (beforePairs.size == mentionedMembers.size) return beforePairs
+
+        if (mentionedMembers.size == amountMatches.size) {
+            return mentionedMembers.mapIndexed { idx, (member, _) ->
+                member to amountMatches[idx].amount
+            }
+        }
+        return null
+    }
+
     /**
      * Đính kèm kết quả quét hóa đơn AI thành thẻ đề xuất khoản chi 1 chạm trong khung chat FinSprout.
      */
@@ -1342,11 +1835,81 @@ class SpendTogetherViewModel(
     ): SpendlyGroupMember? {
         if (name.isBlank() || members.isEmpty()) return null
         val trimmed = name.trim()
+        val normalizedTarget = normalizeForMatching(trimmed)
         return members.firstOrNull { it.displayName.equals(trimmed, ignoreCase = true) }
+            ?: members.firstOrNull { normalizeForMatching(it.displayName) == normalizedTarget }
             ?: members.firstOrNull {
                 it.displayName.contains(trimmed, ignoreCase = true) ||
                     trimmed.contains(it.displayName, ignoreCase = true)
             }
+            ?: members.firstOrNull {
+                val normDisplay = normalizeForMatching(it.displayName)
+                normDisplay.contains(normalizedTarget) || normalizedTarget.contains(normDisplay)
+            }
             ?: findMentionedMember(trimmed, members)
+    }
+
+    private fun findAllMentionedMembers(
+        text: String,
+        members: List<SpendlyGroupMember>
+    ): List<Pair<SpendlyGroupMember, IntRange>> {
+        if (text.isBlank() || members.isEmpty()) return emptyList()
+        val normalizedText = normalizeForMatching(text)
+        val matched = mutableListOf<Pair<SpendlyGroupMember, IntRange>>()
+        val usedUserIds = mutableSetOf<String>()
+
+        // 1. Khớp theo tên đầy đủ trước
+        members
+            .filter { it.displayName.isNotBlank() }
+            .sortedByDescending { it.displayName.length }
+            .forEach { member ->
+                val key = member.userId.ifBlank { member.displayName }
+                if (key in usedUserIds) return@forEach
+                val normName = normalizeForMatching(member.displayName)
+                val idx = normalizedText.indexOf(normName)
+                if (idx >= 0) {
+                    val range = idx until (idx + normName.length)
+                    val overlaps = matched.any { (_, existing) ->
+                        range.first <= existing.last && existing.first <= range.last
+                    }
+                    if (!overlaps) {
+                        matched += member to range
+                        usedUserIds += key
+                    }
+                }
+            }
+
+        // 2. Khớp theo tên riêng (từ cuối cùng của họ tên) kèm vị trí xuất hiện
+        val tokenRegex = Regex("[\\p{L}\\p{N}]+")
+        val tokens = tokenRegex.findAll(normalizedText).toList()
+        members.forEach { member ->
+            val key = member.userId.ifBlank { member.displayName }
+            if (key in usedUserIds) return@forEach
+            val shortName = normalizeForMatching(member.displayName)
+                .split(Regex("\\s+"))
+                .lastOrNull()
+                .orEmpty()
+            if (shortName.isBlank()) return@forEach
+            val foundToken = tokens.firstOrNull { token ->
+                token.value == shortName && matched.none { (_, existing) ->
+                    token.range.first <= existing.last && existing.first <= token.range.last
+                }
+            }
+            if (foundToken != null) {
+                matched += member to foundToken.range
+                usedUserIds += key
+            }
+        }
+
+        return matched.sortedBy { it.second.first }
+    }
+
+    private fun normalizeForMatching(input: String): String {
+        val replaced = input.trim()
+            .replace('đ', 'd')
+            .replace('Đ', 'D')
+        val decomposed = Normalizer.normalize(replaced, Normalizer.Form.NFD)
+        return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .lowercase()
     }
 }
