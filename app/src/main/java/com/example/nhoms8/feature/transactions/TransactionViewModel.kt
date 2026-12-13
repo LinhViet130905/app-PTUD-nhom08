@@ -1,95 +1,100 @@
-package com.example.nhoms8.feature.transactions
+package com.example.nhoms8.feature.transactions // Xác định file nằm trong gói xử lý giao dịch
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
-import com.example.nhoms8.domain.model.ExpenseParticipant
-import com.example.nhoms8.domain.model.GroupRole
-import com.example.nhoms8.domain.model.RecordStatus
-import com.example.nhoms8.domain.model.SpendlyCategory
-import com.example.nhoms8.domain.model.SpendlyExpense
-import com.example.nhoms8.domain.model.SpendlyGroupMember
-import com.example.nhoms8.domain.model.SpendlyIncome
-import com.example.nhoms8.domain.model.SplitMethod
-import com.example.nhoms8.domain.repository.GroupRepository
-import com.example.nhoms8.domain.repository.TransactionRepository
-import com.example.nhoms8.domain.usecase.EngineSplitMode
-import com.example.nhoms8.domain.usecase.ParticipantInput
-import com.example.nhoms8.domain.usecase.SplitCalculationEngine
-import com.example.nhoms8.domain.usecase.SplitValidationResult
-import com.example.nhoms8.feature.receipt.ScannedReceiptResult
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import java.math.BigDecimal
-import java.math.RoundingMode
+import androidx.lifecycle.ViewModel // Lớp cơ sở của ViewModel trong Android Jetpack
+import androidx.lifecycle.ViewModelProvider // Dùng để tạo Factory khởi tạo ViewModel có tham số
+import androidx.lifecycle.viewModelScope // Phạm vi coroutine gắn với vòng đời ViewModel (tự hủy khi ViewModel bị hủy)
+import com.example.nhoms8.domain.model.ExpenseParticipant // Model thông tin phần chia tiền của từng người tham gia
+import com.example.nhoms8.domain.model.GroupRole // Vai trò thành viên trong nhóm (OWNER, ADMIN, MEMBER, VIEWER...)
+import com.example.nhoms8.domain.model.RecordStatus // Trạng thái bản ghi sổ cái (ACTIVE / CANCELLED)
+import com.example.nhoms8.domain.model.SpendlyCategory // Enum các danh mục chi tiêu/thu
+import com.example.nhoms8.domain.model.SpendlyExpense // Model dữ liệu khoản chi
+import com.example.nhoms8.domain.model.SpendlyGroupMember // Model thành viên trong quỹ nhóm
+import com.example.nhoms8.domain.model.SpendlyIncome // Model dữ liệu khoản thu / nạp quỹ
+import com.example.nhoms8.domain.model.SplitMethod // Phương thức chia tiền ở tầng domain (EQUAL, PERCENTAGE, CUSTOM)
+import com.example.nhoms8.domain.repository.GroupRepository // Interface truy xuất dữ liệu nhóm và thành viên
+import com.example.nhoms8.domain.repository.TransactionRepository // Interface truy xuất & lưu trữ khoản chi, khoản thu, chi tiết
+import com.example.nhoms8.domain.usecase.EngineSplitMode // Chế độ chia tiền của bộ tính toán chia bill
+import com.example.nhoms8.domain.usecase.ParticipantInput // Dữ liệu đầu vào chia tiền của từng thành viên
+import com.example.nhoms8.domain.usecase.SplitCalculationEngine // Bộ xử lý tính toán và kiểm tra tính hợp lệ khi chia tiền
+import com.example.nhoms8.domain.usecase.SplitValidationResult // Kết quả kiểm tra chia tiền (Valid hoặc Invalid kèm thông báo lỗi)
+import com.example.nhoms8.feature.receipt.ScannedReceiptResult // Kết quả AI bóc tách được từ ảnh hóa đơn
+import kotlinx.coroutines.Job // Đại diện cho một tác vụ coroutine đang chạy để có thể hủy khi cần
+import kotlinx.coroutines.flow.MutableStateFlow // Luồng trạng thái có thể cập nhật giá trị từ bên trong ViewModel
+import kotlinx.coroutines.flow.SharingStarted // Quy định cách bắt đầu/dừng chia sẻ Flow (như WhileSubscribed)
+import kotlinx.coroutines.flow.StateFlow // Luồng trạng thái chỉ đọc cho tầng UI quan sát
+import kotlinx.coroutines.flow.asStateFlow // Chuyển MutableStateFlow thành StateFlow chỉ đọc
+import kotlinx.coroutines.flow.catch // Bắt lỗi xảy ra trong chuỗi Flow để không crash app
+import kotlinx.coroutines.flow.combine // Gộp nhiều Flow lại và phát giá trị mới mỗi khi bất kỳ Flow nào đổi
+import kotlinx.coroutines.flow.stateIn // Chuyển cold Flow thành hot StateFlow gắn với viewModelScope
+import kotlinx.coroutines.flow.update // Cập nhật giá trị MutableStateFlow một cách an toàn theo trạng thái hiện tại
+import kotlinx.coroutines.launch // Khởi chạy một coroutine mới
+import java.math.BigDecimal // Số thập phân chính xác cao (dùng chia % tránh sai số số thực)
+import java.math.RoundingMode // Quy tắc làm tròn số (như HALF_UP, DOWN)
+
+/**
+ * tạo/sửa khoản chi, chia tiền 3 chế độ EQUAL / PERCENTAGE / CUSTOM, nhận dữ liệu quét hóa đơn AI,
+ * thêm khoản thu/nạp quỹ, và xem chi tiết/hủy mềm khoản chi.
+ */
 
 /**
  * Trạng thái soạn thảo / chỉnh sửa khoản chi và cấu hình chia tiền 3 chế độ.
  */
-data class ExpenseDraftUiState(
-    val editingExpenseId: String? = null,
-    val groupId: String = "",
-    val groupName: String = "",
-    val title: String = "",
-    val amount: Long = 0L,
-    val category: SpendlyCategory = SpendlyCategory.FOOD,
-    val payerId: String = "",
-    val payerName: String = "",
-    val description: String = "",
-    val receiptUrl: String = "",
-    val expenseDateMillis: Long = System.currentTimeMillis(),
-    val createdBy: String = "",
-    val splitMode: EngineSplitMode = EngineSplitMode.EQUAL,
-    val payerParticipates: Boolean = true,
-    val participantInputs: List<ParticipantInput> = emptyList(),
-    val validationResult: SplitValidationResult = SplitValidationResult.Invalid("Tổng số tiền phải lớn hơn 0 đ"),
-    val members: List<SpendlyGroupMember> = emptyList(),
-    val percentageTexts: Map<String, String> = emptyMap(),
-    val customAmountTexts: Map<String, String> = emptyMap(),
-    val isLoading: Boolean = false,
-    val isSaving: Boolean = false,
-    val isEditable: Boolean = true,
-    val errorMessage: String? = null,
-    val successMessage: String? = null
+data class ExpenseDraftUiState( // Data class lưu toàn bộ state của bản nháp khoản chi
+    val editingExpenseId: String? = null, // Null = tạo mới; khác null = đang chỉnh sửa khoản chi có ID này
+    val groupId: String = "", // ID nhóm/quỹ
+    val groupName: String = "", // Tên nhóm/quỹ
+    val title: String = "", // Tên khoản chi
+    val amount: Long = 0L, // Tổng số tiền khoản chi (đơn vị đồng)
+    val category: SpendlyCategory = SpendlyCategory.FOOD, // Danh mục chi tiêu mặc định là FOOD
+    val payerId: String = "", // ID người trả tiền
+    val payerName: String = "", // Tên người trả tiền
+    val description: String = "", // Ghi chú/mô tả chi tiết
+    val receiptUrl: String = "", // Đường dẫn file ảnh hóa đơn cục bộ hoặc link hóa đơn
+    val expenseDateMillis: Long = System.currentTimeMillis(), // Ngày chi (mặc định thời điểm hiện tại)
+    val createdBy: String = "", // ID người tạo khoản chi
+    val splitMode: EngineSplitMode = EngineSplitMode.EQUAL, // Chế độ chia tiền hiện tại (mặc định chia đều)
+    val payerParticipates: Boolean = true, // Cờ cho biết người trả có tham gia chia tiền hay trả hộ toàn bộ
+    val participantInputs: List<ParticipantInput> = emptyList(), // Danh sách cấu hình chia của từng thành viên
+    val validationResult: SplitValidationResult = SplitValidationResult.Invalid("Tổng số tiền phải lớn hơn 0 đ"), // Kết quả kiểm tra chia tiền
+    val members: List<SpendlyGroupMember> = emptyList(), // Danh sách thành viên của nhóm
+    val percentageTexts: Map<String, String> = emptyMap(), // Chuỗi % đang gõ theo từng userId
+    val customAmountTexts: Map<String, String> = emptyMap(), // Chuỗi số tiền tùy chỉnh đang gõ theo từng userId
+    val isLoading: Boolean = false, // Đang tải dữ liệu khởi tạo/chỉnh sửa hay không
+    val isSaving: Boolean = false, // Đang lưu khoản chi xuống database hay không
+    val isEditable: Boolean = true, // Có cho phép chỉnh sửa/lưu không (false nếu khoản chi đã bị hủy)
+    val errorMessage: String? = null, // Thông báo lỗi hiển thị trên UI
+    val successMessage: String? = null // Thông báo lưu thành công
 ) {
-    val isEditMode: Boolean
+    val isEditMode: Boolean // Thuộc tính tiện ích kiểm tra có đang ở chế độ chỉnh sửa hay không
         get() = editingExpenseId != null
 }
 
 /**
  * Trạng thái màn hình Thêm khoản thu / Nạp quỹ nhóm.
  */
-data class IncomeUiState(
-    val groupId: String = "",
-    val groupName: String = "",
-    val members: List<SpendlyGroupMember> = emptyList(),
-    val defaultPayerId: String = "",
-    val isLoading: Boolean = false,
-    val isSaving: Boolean = false,
-    val errorMessage: String? = null,
-    val successMessage: String? = null
+data class IncomeUiState( // Data class lưu trạng thái của luồng thu / nạp quỹ
+    val groupId: String = "", // ID nhóm/quỹ
+    val groupName: String = "", // Tên nhóm/quỹ
+    val members: List<SpendlyGroupMember> = emptyList(), // Danh sách thành viên để chọn người đóng quỹ
+    val defaultPayerId: String = "", // ID người đóng quỹ mặc định
+    val isLoading: Boolean = false, // Đang tải thông tin nhóm/thành viên
+    val isSaving: Boolean = false, // Đang lưu khoản thu/nạp quỹ
+    val errorMessage: String? = null, // Thông báo lỗi
+    val successMessage: String? = null // Thông báo thành công
 )
 
 /**
  * Trạng thái màn hình Chi tiết khoản chi.
  */
-data class ExpenseDetailUiState(
-    val isLoading: Boolean = true,
-    val expense: SpendlyExpense? = null,
-    val participants: List<ExpenseParticipant> = emptyList(),
-    val isCancelling: Boolean = false,
-    val errorMessage: String? = null
+data class ExpenseDetailUiState( // Data class lưu trạng thái màn hình chi tiết khoản chi
+    val isLoading: Boolean = true, // Đang tải dữ liệu chi tiết hay không (mặc định true)
+    val expense: SpendlyExpense? = null, // Thông tin khoản chi
+    val participants: List<ExpenseParticipant> = emptyList(), // Danh sách người chia tiền và số tiền phần chia
+    val isCancelling: Boolean = false, // Đang thực hiện hủy mềm khoản chi hay không
+    val errorMessage: String? = null // Thông báo lỗi
 )
 
-private data class DetailOpState(
+private data class DetailOpState( // Trạng thái nội bộ cho thao tác hủy khoản chi và lỗi ở màn hình chi tiết
     val isCancelling: Boolean = false,
     val errorMessage: String? = null
 )
@@ -98,30 +103,30 @@ private data class DetailOpState(
  * ViewModel điều phối luồng Tạo/Sửa khoản chi, Chia tiền V2 (Equal/Percentage/Custom),
  * Nạp quỹ nhóm (Income) và Chi tiết/Hủy mềm khoản chi theo nguyên tắc Sổ cái.
  */
-class TransactionViewModel(
+class TransactionViewModel( // Khai báo class TransactionViewModel nhận 2 repository qua constructor
     private val groupRepository: GroupRepository,
     private val transactionRepository: TransactionRepository
 ) : ViewModel() {
 
-    private val _draftState = MutableStateFlow(ExpenseDraftUiState())
-    val draftState: StateFlow<ExpenseDraftUiState> = _draftState.asStateFlow()
+    private val _draftState = MutableStateFlow(ExpenseDraftUiState()) // State nội bộ của bản nháp khoản chi
+    val draftState: StateFlow<ExpenseDraftUiState> = _draftState.asStateFlow() // State công khai cho UI theo dõi
 
-    private val _incomeState = MutableStateFlow(IncomeUiState())
-    val incomeState: StateFlow<IncomeUiState> = _incomeState.asStateFlow()
+    private val _incomeState = MutableStateFlow(IncomeUiState()) // State nội bộ của màn hình thu / nạp quỹ
+    val incomeState: StateFlow<IncomeUiState> = _incomeState.asStateFlow() // State công khai cho UI theo dõi
 
-    private val _detailOpState = MutableStateFlow(DetailOpState())
-    private val detailFlows = mutableMapOf<String, StateFlow<ExpenseDetailUiState>>()
+    private val _detailOpState = MutableStateFlow(DetailOpState()) // State nội bộ cho thao tác hủy / lỗi chi tiết
+    private val detailFlows = mutableMapOf<String, StateFlow<ExpenseDetailUiState>>() // Cache các StateFlow chi tiết theo "groupId::expenseId"
 
-    private var draftObserverJob: Job? = null
-    private var incomeObserverJob: Job? = null
+    private var draftObserverJob: Job? = null // Job lắng nghe dữ liệu nhóm/thành viên/khoản chi cho bản nháp
+    private var incomeObserverJob: Job? = null // Job lắng nghe dữ liệu nhóm/thành viên cho màn hình nạp quỹ
 
     /**
      * Khởi tạo bản nháp khoản chi mới cho [groupId], tự động nạp danh sách thành viên.
      */
     fun startNewExpense(groupId: String, currentUserId: String) {
-        draftObserverJob?.cancel()
-        val now = System.currentTimeMillis()
-        _draftState.value = ExpenseDraftUiState(
+        draftObserverJob?.cancel() // Hủy listener cũ nếu trước đó đang theo dõi nhóm/khoản chi khác
+        val now = System.currentTimeMillis() // Lấy mốc thời gian hiện tại
+        _draftState.value = ExpenseDraftUiState( // Đặt lại bản nháp mới hoàn toàn
             editingExpenseId = null,
             groupId = groupId,
             createdBy = currentUserId,
@@ -133,27 +138,27 @@ class TransactionViewModel(
             isEditable = true
         )
 
-        if (groupId.isBlank()) {
+        if (groupId.isBlank()) { // Nếu chưa chọn quỹ nhóm thì báo lỗi và dừng lại
             _draftState.update {
                 recomputeValidation(it.copy(isLoading = false, errorMessage = "Chưa chọn quỹ nhóm"))
             }
             return
         }
 
-        draftObserverJob = viewModelScope.launch {
+        draftObserverJob = viewModelScope.launch { // Bắt đầu lắng nghe thông tin nhóm và danh sách thành viên
             combine(
                 groupRepository.observeGroup(groupId),
                 groupRepository.observeGroupMembers(groupId)
             ) { group, members ->
-                group to members
-            }.catch { throwable ->
+                group to members // Gộp thành cặp (group, members)
+            }.catch { throwable -> // Nếu luồng bị lỗi thì tắt loading và ghi thông báo lỗi
                 _draftState.update {
                     it.copy(
                         isLoading = false,
                         errorMessage = throwable.message ?: "Không thể tải thông tin nhóm"
                     )
                 }
-            }.collect { (group, members) ->
+            }.collect { (group, members) -> // Mỗi khi group hoặc members cập nhật thì gộp vào bản nháp hiện tại
                 _draftState.update { current ->
                     mergeMembersIntoNewDraft(
                         current = current,
@@ -176,13 +181,13 @@ class TransactionViewModel(
         preferredPayerId: String? = null,
         preferredPayerName: String? = null
     ) {
-        startNewExpense(groupId = groupId, currentUserId = currentUserId)
-        val resolvedPayerId = preferredPayerId?.takeIf { it.isNotBlank() } ?: currentUserId
-        _draftState.update { current ->
+        startNewExpense(groupId = groupId, currentUserId = currentUserId) // Khởi tạo bản nháp mới và nạp thành viên nhóm
+        val resolvedPayerId = preferredPayerId?.takeIf { it.isNotBlank() } ?: currentUserId // Chọn người trả ưu tiên nếu có, không thì dùng currentUserId
+        _draftState.update { current -> // Điền sẵn thông tin AI đọc được từ hóa đơn vào bản nháp
             recomputeValidation(
                 current.copy(
                     title = receipt.title,
-                    amount = receipt.totalAmount.coerceAtLeast(0L),
+                    amount = receipt.totalAmount.coerceAtLeast(0L), // Đảm bảo số tiền không âm
                     category = receipt.category,
                     payerId = resolvedPayerId,
                     payerName = preferredPayerName?.takeIf { it.isNotBlank() } ?: current.payerName,
@@ -199,7 +204,7 @@ class TransactionViewModel(
      * Điền dữ liệu hóa đơn AI vừa quét vào bản nháp khoản chi đang soạn dở (giữ nguyên nhóm & thành viên).
      */
     fun applyScannedReceiptToDraft(receipt: ScannedReceiptResult) {
-        _draftState.update { current ->
+        _draftState.update { current -> // Chỉ ghi đè các trường có dữ liệu mới từ hóa đơn, giữ lại giá trị cũ nếu AI không đọc ra/rỗng
             recomputeValidation(
                 current.copy(
                     title = receipt.title.ifBlank { current.title },
@@ -222,8 +227,8 @@ class TransactionViewModel(
         currentUserId: String,
         receiptPath: String
     ) {
-        startNewExpense(groupId = groupId, currentUserId = currentUserId)
-        if (receiptPath.isNotBlank()) {
+        startNewExpense(groupId = groupId, currentUserId = currentUserId) // Khởi tạo bản nháp mới
+        if (receiptPath.isNotBlank()) { // Nếu có đường dẫn ảnh thì gắn vào receiptUrl để người dùng nhập tay kèm ảnh
             _draftState.update { current ->
                 current.copy(receiptUrl = receiptPath)
             }
@@ -234,15 +239,15 @@ class TransactionViewModel(
      * Nạp khoản chi hiện có để chỉnh sửa đầy đủ số tiền, danh mục, người trả và cấu hình chia.
      */
     fun loadExpenseForEdit(groupId: String, expenseId: String) {
-        draftObserverJob?.cancel()
-        _draftState.value = ExpenseDraftUiState(
+        draftObserverJob?.cancel() // Hủy listener cũ nếu có
+        _draftState.value = ExpenseDraftUiState( // Đặt trạng thái đang tải cho khoản chi cần sửa
             editingExpenseId = expenseId,
             groupId = groupId,
             isLoading = true,
             isEditable = true
         )
 
-        if (groupId.isBlank() || expenseId.isBlank()) {
+        if (groupId.isBlank() || expenseId.isBlank()) { // Thiếu mã nhóm hoặc mã khoản chi thì báo lỗi và khóa sửa
             _draftState.update {
                 recomputeValidation(
                     it.copy(
@@ -255,10 +260,10 @@ class TransactionViewModel(
             return
         }
 
-        draftObserverJob = viewModelScope.launch {
-            var seededExpense = false
-            var seededParticipantsById = emptyMap<String, ExpenseParticipant>()
-            var seededWithFullMembers = false
+        draftObserverJob = viewModelScope.launch { // Lắng nghe đồng thời group, members và chi tiết khoản chi
+            var seededExpense = false // Cờ đánh dấu đã nạp dữ liệu khoản chi lần đầu chưa
+            var seededParticipantsById = emptyMap<String, ExpenseParticipant>() // Lưu map phần chia cũ theo userId
+            var seededWithFullMembers = false // Cờ đánh dấu đã đồng bộ đầy đủ danh sách thành viên chưa
 
             combine(
                 groupRepository.observeGroup(groupId),
@@ -266,7 +271,7 @@ class TransactionViewModel(
                 transactionRepository.observeExpenseDetail(groupId, expenseId)
             ) { group, members, detail ->
                 Triple(group, members, detail)
-            }.catch { throwable ->
+            }.catch { throwable -> // Xử lý khi gặp lỗi tải dữ liệu
                 _draftState.update {
                     it.copy(
                         isLoading = false,
@@ -274,8 +279,8 @@ class TransactionViewModel(
                     )
                 }
             }.collect { (group, members, detail) ->
-                if (!seededExpense) {
-                    if (detail == null) {
+                if (!seededExpense) { // Lần đầu tiên nhận dữ liệu khoản chi
+                    if (detail == null) { // Không tìm thấy khoản chi trong DB
                         _draftState.update {
                             recomputeValidation(
                                 it.copy(
@@ -290,17 +295,17 @@ class TransactionViewModel(
                         return@collect
                     }
 
-                    val (expense, participants) = detail
+                    val (expense, participants) = detail // Tách object khoản chi và danh sách người tham gia chia
                     seededExpense = true
                     seededParticipantsById = participants.associateBy { it.userId }
                     seededWithFullMembers = members.isNotEmpty()
 
-                    val splitMode = expense.splitType.toEngineMode()
-                    val payerParticipates = seededParticipantsById.containsKey(expense.payerId)
+                    val splitMode = expense.splitType.toEngineMode() // Đổi phương thức chia từ domain sang mode của engine
+                    val payerParticipates = seededParticipantsById.containsKey(expense.payerId) // Kiểm tra người trả có nằm trong danh sách chia không
 
-                    val inputs = if (members.isNotEmpty()) {
+                    val inputs = if (members.isNotEmpty()) { // Xây dựng danh sách ParticipantInput từ danh sách thành viên nhóm
                         buildInputsFromMembers(members, seededParticipantsById)
-                    } else {
+                    } else { // Nếu chưa có danh sách thành viên nhóm thì dựng tạm từ participants hiện có
                         participants.map { p ->
                             ParticipantInput(
                                 userId = p.userId,
@@ -312,15 +317,15 @@ class TransactionViewModel(
                         }
                     }
 
-                    val percentageTexts = inputs.associate { input ->
+                    val percentageTexts = inputs.associate { input -> // Chuẩn bị text hiển thị cho từng ô nhập %
                         input.userId to formatEditablePercent(input.percentage)
                     }
-                    val customAmountTexts = inputs.associate { input ->
+                    val customAmountTexts = inputs.associate { input -> // Chuẩn bị text hiển thị cho từng ô nhập số tiền tùy chỉnh
                         input.userId to formatEditableAmount(input.customAmount)
                     }
-                    val editable = expense.status == RecordStatus.ACTIVE
+                    val editable = expense.status == RecordStatus.ACTIVE // Chỉ cho phép sửa nếu khoản chi còn ACTIVE
 
-                    _draftState.update {
+                    _draftState.update { // Đổ toàn bộ dữ liệu khoản chi cũ vào bản nháp để chỉnh sửa
                         recomputeValidation(
                             it.copy(
                                 editingExpenseId = expense.expenseId,
@@ -350,10 +355,10 @@ class TransactionViewModel(
                             )
                         )
                     }
-                } else {
+                } else { // Các lần cập nhật tiếp theo khi group hoặc members thay đổi sau khi đã nạp khoản chi
                     _draftState.update { current ->
                         val nextGroupName = group?.name.orEmpty().ifBlank { current.groupName }
-                        if (!seededWithFullMembers && members.isNotEmpty()) {
+                        if (!seededWithFullMembers && members.isNotEmpty()) { // Nếu lúc đầu members rỗng và nay mới tải đủ thì dựng lại fullInputs
                             seededWithFullMembers = true
                             val fullInputs = buildInputsFromMembers(members, seededParticipantsById)
                             recomputeValidation(
@@ -371,7 +376,7 @@ class TransactionViewModel(
                                     }
                                 )
                             )
-                        } else {
+                        } else { // Cập nhật tên nhóm và danh sách thành viên mới nhất
                             recomputeValidation(
                                 current.copy(
                                     groupName = nextGroupName,
@@ -399,16 +404,16 @@ class TransactionViewModel(
         expenseDateMillis: Long? = null
     ) {
         _draftState.update { current ->
-            val nextPayerId = payerId ?: current.payerId
-            val resolvedPayerName = when {
+            val nextPayerId = payerId ?: current.payerId // Giữ payerId cũ nếu không truyền mới
+            val resolvedPayerName = when { // Xác định tên người trả tiền tương ứng
                 payerName != null -> payerName
                 payerId != null -> current.members.firstOrNull { it.userId == payerId }?.displayName
                     ?: current.payerName
                 else -> current.payerName
             }
 
-            // Nếu người dùng đổi người trả trong khi chế độ "người trả KHÔNG tham gia" đang bật,
-            // tự động đồng bộ trạng thái checkbox của người trả cũ/mới.
+            // Nếu đang ở chế độ người trả KHÔNG tham gia chia (!payerParticipates) và người dùng đổi người trả:
+            // bật lại người trả cũ tham gia chia, và tắt người trả mới khỏi danh sách chia.
             val updatedParticipants = if (
                 payerId != null &&
                 payerId != current.payerId &&
@@ -425,7 +430,7 @@ class TransactionViewModel(
                 current.participantInputs
             }
 
-            recomputeValidation(
+            recomputeValidation( // Cập nhật các trường thay đổi và tính lại kết quả chia tiền
                 current.copy(
                     title = title ?: current.title,
                     amount = amount ?: current.amount,
@@ -461,14 +466,14 @@ class TransactionViewModel(
      */
     fun toggleMemberIncluded(userId: String) {
         _draftState.update { current ->
-            val updatedInputs = current.participantInputs.map { input ->
+            val updatedInputs = current.participantInputs.map { input -> // Đảo trạng thái isIncluded của thành viên được chọn
                 if (input.userId == userId) {
                     input.copy(isIncluded = !input.isIncluded)
                 } else {
                     input
                 }
             }
-            val toggledPayerState = updatedInputs
+            val toggledPayerState = updatedInputs // Lấy trạng thái tham gia mới của người trả tiền (nếu có)
                 .firstOrNull { it.userId == current.payerId }
                 ?.isIncluded
                 ?: current.payerParticipates
@@ -493,7 +498,7 @@ class TransactionViewModel(
      */
     fun setPayerParticipates(participates: Boolean) {
         _draftState.update { current ->
-            val updatedInputs = current.participantInputs.map { input ->
+            val updatedInputs = current.participantInputs.map { input -> // Cập nhật isIncluded của người trả theo cờ participates
                 if (input.userId == current.payerId) {
                     input.copy(isIncluded = participates)
                 } else {
@@ -514,12 +519,12 @@ class TransactionViewModel(
      * Cập nhật tỷ lệ % cho một thành viên khi ở chế độ PERCENTAGE.
      */
     fun updateMemberPercentage(userId: String, pctText: String) {
-        val normalized = pctText.trim().replace(',', '.')
-        val parsed = if (normalized.isEmpty()) 0.0 else normalized.toDoubleOrNull()
+        val normalized = pctText.trim().replace(',', '.') // Chuẩn hóa dấu phẩy thành dấu chấm thập phân
+        val parsed = if (normalized.isEmpty()) 0.0 else normalized.toDoubleOrNull() // Đổi sang Double (rỗng -> 0.0)
 
         _draftState.update { current ->
-            val updatedTexts = current.percentageTexts + (userId to normalized)
-            val updatedInputs = current.participantInputs.map { input ->
+            val updatedTexts = current.percentageTexts + (userId to normalized) // Lưu chuỗi đang gõ của thành viên này
+            val updatedInputs = current.participantInputs.map { input -> // Cập nhật giá trị percentage số học cho thành viên này
                 if (input.userId == userId) {
                     input.copy(percentage = parsed ?: 0.0)
                 } else {
@@ -541,19 +546,19 @@ class TransactionViewModel(
      */
     fun updateMemberCustomAmount(userId: String, amtText: String) {
         val trimmed = amtText.trim()
-        val isNegativeAttempt = trimmed.startsWith("-")
-        val digitsOnly = trimmed.replace(".", "").replace(",", "").let { raw ->
+        val isNegativeAttempt = trimmed.startsWith("-") // Kiểm tra người dùng có cố tình nhập dấu âm không
+        val digitsOnly = trimmed.replace(".", "").replace(",", "").let { raw -> // Loại bỏ dấu phân cách nghìn . hoặc ,
             if (isNegativeAttempt) {
                 "-" + raw.drop(1).filter { it.isDigit() }
             } else {
                 raw.filter { it.isDigit() }
             }
         }
-        val parsed = if (digitsOnly.isEmpty() || digitsOnly == "-") 0L else digitsOnly.toLongOrNull() ?: 0L
+        val parsed = if (digitsOnly.isEmpty() || digitsOnly == "-") 0L else digitsOnly.toLongOrNull() ?: 0L // Chuyển sang Long
 
         _draftState.update { current ->
-            val updatedTexts = current.customAmountTexts + (userId to digitsOnly)
-            val updatedInputs = current.participantInputs.map { input ->
+            val updatedTexts = current.customAmountTexts + (userId to digitsOnly) // Lưu chuỗi số đã lọc của thành viên này
+            val updatedInputs = current.participantInputs.map { input -> // Cập nhật customAmount cho thành viên này
                 if (input.userId == userId) {
                     input.copy(customAmount = parsed)
                 } else {
@@ -575,16 +580,16 @@ class TransactionViewModel(
      */
     fun distributePercentagesEqually() {
         _draftState.update { current ->
-            val includedIds = current.participantInputs.filter { it.isIncluded }.map { it.userId }
-            if (includedIds.isEmpty()) return@update current
+            val includedIds = current.participantInputs.filter { it.isIncluded }.map { it.userId } // Lấy danh sách ID người đang được chọn chia
+            if (includedIds.isEmpty()) return@update current // Không có ai được chọn thì giữ nguyên state
 
             val countBd = BigDecimal(includedIds.size)
             val hundred = BigDecimal("100.00")
-            val base = hundred.divide(countBd, 2, RoundingMode.DOWN)
-            val remainder = hundred.subtract(base.multiply(countBd))
+            val base = hundred.divide(countBd, 2, RoundingMode.DOWN) // Chia 100.00 cho số người, làm tròn xuống 2 chữ số thập phân
+            val remainder = hundred.subtract(base.multiply(countBd)) // Tính phần dư còn lại sau khi chia làm tròn xuống
 
             val pctMap = mutableMapOf<String, Double>()
-            includedIds.forEachIndexed { index, uid ->
+            includedIds.forEachIndexed { index, uid -> // Cộng phần dư vào người đầu tiên để tổng % luôn đúng 100.00%
                 val value = if (index == 0) base.add(remainder) else base
                 pctMap[uid] = value.toDouble()
             }
@@ -595,7 +600,7 @@ class TransactionViewModel(
                 if (input.isIncluded) {
                     updatedTexts[input.userId] = formatEditablePercent(assigned)
                     input.copy(percentage = assigned)
-                } else {
+                } else { // Thành viên không tham gia chia thì đặt % về 0.0 và xóa text
                     updatedTexts[input.userId] = ""
                     input.copy(percentage = 0.0)
                 }
@@ -616,13 +621,13 @@ class TransactionViewModel(
      */
     fun prefillCustomFromEqualSplit() {
         _draftState.update { current ->
-            if (current.amount <= 0L) return@update current
-            val equalResult = SplitCalculationEngine.calculateAndValidateSplit(
+            if (current.amount <= 0L) return@update current // Tổng tiền <= 0 thì không chia được
+            val equalResult = SplitCalculationEngine.calculateAndValidateSplit( // Tính thử phương án chia đều để lấy số tiền từng người
                 totalAmount = current.amount,
                 mode = EngineSplitMode.EQUAL,
                 participants = current.participantInputs
             )
-            if (equalResult !is SplitValidationResult.Valid) return@update current
+            if (equalResult !is SplitValidationResult.Valid) return@update current // Chỉ điền nếu kết quả chia đều hợp lệ
 
             val shareMap = equalResult.shares.associate { it.userId to it.shareAmount }
             val updatedTexts = current.customAmountTexts.toMutableMap()
@@ -645,28 +650,28 @@ class TransactionViewModel(
      * Xác thực toàn bộ khoản chi + phần chia và ghi nguyên tử xuống Firestore WriteBatch.
      */
     fun commitExpense(onSuccess: () -> Unit = {}) {
-        val state = recomputeValidation(_draftState.value)
-        if (!state.isEditable) {
+        val state = recomputeValidation(_draftState.value) // Tính lại và kiểm tra lần cuối trước khi lưu
+        if (!state.isEditable) { // Chặn lưu nếu khoản chi đã bị hủy
             _draftState.update {
                 it.copy(errorMessage = "Khoản chi đã bị hủy không thể chỉnh sửa")
             }
             return
         }
-        if (state.groupId.isBlank()) {
+        if (state.groupId.isBlank()) { // Thiếu mã nhóm
             _draftState.update { it.copy(errorMessage = "Chưa xác định quỹ nhóm cho khoản chi") }
             return
         }
-        if (state.title.trim().isBlank()) {
+        if (state.title.trim().isBlank()) { // Thiếu tên khoản chi
             _draftState.update { it.copy(errorMessage = "Vui lòng nhập tên khoản chi") }
             return
         }
-        if (state.payerId.isBlank()) {
+        if (state.payerId.isBlank()) { // Thiếu người thanh toán
             _draftState.update { it.copy(errorMessage = "Vui lòng chọn người thanh toán") }
             return
         }
 
         val validation = state.validationResult
-        if (validation !is SplitValidationResult.Valid) {
+        if (validation !is SplitValidationResult.Valid) { // Nếu cách chia tiền chưa hợp lệ thì báo lỗi từ engine
             _draftState.update {
                 it.copy(
                     validationResult = validation,
@@ -676,10 +681,10 @@ class TransactionViewModel(
             return
         }
 
-        val resolvedPayerName = state.payerName.ifBlank {
+        val resolvedPayerName = state.payerName.ifBlank { // Xác định tên người trả tiền để lưu vào bản ghi
             state.members.firstOrNull { it.userId == state.payerId }?.displayName ?: state.payerId
         }
-        val participants = validation.shares.map { share ->
+        val participants = validation.shares.map { share -> // Chuyển danh sách phần chia đã tính sang ExpenseParticipant
             ExpenseParticipant(
                 userId = share.userId,
                 displayName = share.displayName,
@@ -688,7 +693,7 @@ class TransactionViewModel(
                 paidAmount = 0L
             )
         }
-        val expense = SpendlyExpense(
+        val expense = SpendlyExpense( // Tạo model SpendlyExpense hoàn chỉnh để lưu
             expenseId = state.editingExpenseId.orEmpty(),
             groupId = state.groupId,
             title = state.title.trim(),
@@ -704,9 +709,9 @@ class TransactionViewModel(
             status = RecordStatus.ACTIVE
         )
 
-        viewModelScope.launch {
+        viewModelScope.launch { // Thực hiện gọi repository bất đồng bộ trên viewModelScope
             _draftState.update { it.copy(isSaving = true, errorMessage = null, successMessage = null) }
-            val result = if (state.editingExpenseId == null) {
+            val result = if (state.editingExpenseId == null) { // Tạo mới nếu chưa có editingExpenseId, ngược lại cập nhật khoản chi cũ
                 transactionRepository.createExpenseWithParticipants(
                     groupId = state.groupId,
                     expense = expense,
@@ -720,7 +725,7 @@ class TransactionViewModel(
                 )
             }
 
-            result.onSuccess {
+            result.onSuccess { // Khi lưu thành công: tắt isSaving, đặt thông báo thành công và gọi onSuccess()
                 _draftState.update {
                     it.copy(
                         isSaving = false,
@@ -733,7 +738,7 @@ class TransactionViewModel(
                     )
                 }
                 onSuccess()
-            }.onFailure { throwable ->
+            }.onFailure { throwable -> // Khi lưu thất bại: tắt isSaving và hiển thị lỗi
                 _draftState.update {
                     it.copy(
                         isSaving = false,
@@ -748,21 +753,21 @@ class TransactionViewModel(
      * Nạp thông tin quỹ và thành viên cho màn hình Thêm khoản thu / Nạp quỹ.
      */
     fun loadGroupForIncome(groupId: String, currentUserId: String = "") {
-        incomeObserverJob?.cancel()
-        _incomeState.value = IncomeUiState(
+        incomeObserverJob?.cancel() // Hủy job lắng nghe cũ nếu có
+        _incomeState.value = IncomeUiState( // Khởi tạo trạng thái đang tải cho màn hình nạp quỹ
             groupId = groupId,
             defaultPayerId = currentUserId,
             isLoading = groupId.isNotBlank()
         )
         if (groupId.isBlank()) return
 
-        incomeObserverJob = viewModelScope.launch {
+        incomeObserverJob = viewModelScope.launch { // Lắng nghe thông tin nhóm và danh sách thành viên
             combine(
                 groupRepository.observeGroup(groupId),
                 groupRepository.observeGroupMembers(groupId)
             ) { group, members ->
                 group to members
-            }.catch { throwable ->
+            }.catch { throwable -> // Bắt lỗi nếu không tải được thành viên quỹ
                 _incomeState.update {
                     it.copy(
                         isLoading = false,
@@ -770,7 +775,7 @@ class TransactionViewModel(
                     )
                 }
             }.collect { (group, members) ->
-                val resolvedDefaultPayer = when {
+                val resolvedDefaultPayer = when { // Chọn người đóng quỹ mặc định (ưu tiên currentUserId nếu có trong nhóm)
                     currentUserId.isNotBlank() && members.any { it.userId == currentUserId } -> currentUserId
                     else -> members.firstOrNull { it.role != GroupRole.VIEWER }?.userId
                         ?: members.firstOrNull()?.userId
@@ -801,29 +806,29 @@ class TransactionViewModel(
         currentUserId: String,
         onSuccess: () -> Unit = {}
     ) {
-        val trimmedTitle = title.trim()
-        if (groupId.isBlank()) {
+        val trimmedTitle = title.trim() // Cắt khoảng trắng đầu/cuối tên khoản thu
+        if (groupId.isBlank()) { // Kiểm tra mã quỹ nhóm
             _incomeState.update { it.copy(errorMessage = "Chưa xác định quỹ nhóm") }
             return
         }
-        if (trimmedTitle.isBlank()) {
+        if (trimmedTitle.isBlank()) { // Kiểm tra tên khoản thu không rỗng
             _incomeState.update { it.copy(errorMessage = "Vui lòng nhập tên khoản thu / nạp quỹ") }
             return
         }
-        if (amount <= 0L) {
+        if (amount <= 0L) { // Kiểm tra số tiền nạp quỹ lớn hơn 0
             _incomeState.update { it.copy(errorMessage = "Số tiền nạp quỹ phải lớn hơn 0 đ") }
             return
         }
-        if (payerId.isBlank()) {
+        if (payerId.isBlank()) { // Kiểm tra đã chọn thành viên đóng quỹ
             _incomeState.update { it.copy(errorMessage = "Vui lòng chọn thành viên đóng quỹ") }
             return
         }
 
-        val payerName = _incomeState.value.members.firstOrNull { it.userId == payerId }?.displayName
+        val payerName = _incomeState.value.members.firstOrNull { it.userId == payerId }?.displayName // Tìm tên thành viên đóng quỹ
             ?: _draftState.value.members.firstOrNull { it.userId == payerId }?.displayName
             ?: ""
 
-        val income = SpendlyIncome(
+        val income = SpendlyIncome( // Tạo model SpendlyIncome đánh dấu là khoản đóng góp quỹ chung (isFundContribution = true)
             groupId = groupId,
             title = trimmedTitle,
             amount = amount,
@@ -837,7 +842,7 @@ class TransactionViewModel(
             isFundContribution = true
         )
 
-        viewModelScope.launch {
+        viewModelScope.launch { // Gửi yêu cầu lưu khoản thu/nạp quỹ tới repository
             _incomeState.update { it.copy(isSaving = true, errorMessage = null, successMessage = null) }
             transactionRepository.createIncome(groupId, income)
                 .onSuccess {
@@ -871,7 +876,7 @@ class TransactionViewModel(
         actorName: String,
         onSuccess: () -> Unit = {}
     ) {
-        viewModelScope.launch {
+        viewModelScope.launch { // Thực hiện hủy mềm bất đồng bộ
             _detailOpState.value = DetailOpState(isCancelling = true, errorMessage = null)
             transactionRepository.cancelExpense(
                 groupId = groupId,
@@ -894,12 +899,12 @@ class TransactionViewModel(
      * Quan sát chi tiết khoản chi kèm danh sách phần chia thành viên theo thời gian thực.
      */
     fun observeExpenseDetail(groupId: String, expenseId: String): StateFlow<ExpenseDetailUiState> {
-        val key = "$groupId::$expenseId"
+        val key = "$groupId::$expenseId" // Khóa duy nhất để tái sử dụng StateFlow cho cùng groupId và expenseId
         return detailFlows.getOrPut(key) {
             combine(
                 transactionRepository.observeExpenseDetail(groupId, expenseId),
                 _detailOpState
-            ) { detail, opState ->
+            ) { detail, opState -> // Kết hợp dữ liệu chi tiết khoản chi với trạng thái hủy/lỗi hiện tại
                 if (detail == null) {
                     ExpenseDetailUiState(
                         isLoading = false,
@@ -917,14 +922,14 @@ class TransactionViewModel(
                         errorMessage = opState.errorMessage
                     )
                 }
-            }.catch { throwable ->
+            }.catch { throwable -> // Bắt lỗi nếu stream chi tiết gặp sự cố
                 emit(
                     ExpenseDetailUiState(
                         isLoading = false,
                         errorMessage = throwable.message ?: "Không thể tải chi tiết khoản chi"
                     )
                 )
-            }.stateIn(
+            }.stateIn( // Chuyển thành StateFlow chia sẻ theo vòng đời subscriber (giữ thêm 5s khi cấu hình/điều hướng tạm ngắt)
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5_000L),
                 initialValue = ExpenseDetailUiState(isLoading = true)
@@ -932,18 +937,19 @@ class TransactionViewModel(
         }
     }
 
-    fun clearDraftError() {
+    fun clearDraftError() { // Xóa thông báo lỗi của bản nháp khoản chi
         _draftState.update { it.copy(errorMessage = null) }
     }
 
-    fun clearIncomeError() {
+    fun clearIncomeError() { // Xóa thông báo lỗi của màn hình thu / nạp quỹ
         _incomeState.update { it.copy(errorMessage = null) }
     }
 
-    fun clearDetailError() {
+    fun clearDetailError() { // Xóa thông báo lỗi của thao tác ở màn hình chi tiết
         _detailOpState.update { it.copy(errorMessage = null) }
     }
 
+    // Gộp danh sách thành viên mới tải về vào bản nháp khoản chi mới mà vẫn giữ cấu hình đã nhập trước đó (nếu có)
     private fun mergeMembersIntoNewDraft(
         current: ExpenseDraftUiState,
         groupName: String,
@@ -951,7 +957,7 @@ class TransactionViewModel(
         preferredUserId: String
     ): ExpenseDraftUiState {
         val existingByUser = current.participantInputs.associateBy { it.userId }
-        val resolvedPayer = when {
+        val resolvedPayer = when { // Ưu tiên payerId hiện tại nếu vẫn thuộc nhóm; sau đó tới preferredUserId; cuối cùng lấy người đầu tiên
             current.payerId.isNotBlank() && members.any { it.userId == current.payerId } ->
                 members.first { it.userId == current.payerId }
             preferredUserId.isNotBlank() && members.any { it.userId == preferredUserId } ->
@@ -961,7 +967,7 @@ class TransactionViewModel(
         val payerId = resolvedPayer?.userId ?: current.payerId
         val payerName = resolvedPayer?.displayName ?: current.payerName
 
-        val mergedInputs = members.map { member ->
+        val mergedInputs = members.map { member -> // Tạo/cập nhật ParticipantInput cho từng thành viên trong nhóm
             val previous = existingByUser[member.userId]
             if (previous != null) {
                 previous.copy(displayName = member.displayName)
@@ -988,12 +994,13 @@ class TransactionViewModel(
         )
     }
 
+    // Xây dựng danh sách ParticipantInput khi nạp khoản chi cũ để chỉnh sửa
     private fun buildInputsFromMembers(
         members: List<SpendlyGroupMember>,
         participantById: Map<String, ExpenseParticipant>
     ): List<ParticipantInput> {
         return members.map { member ->
-            val existing = participantById[member.userId]
+            val existing = participantById[member.userId] // Kiểm tra thành viên này có nằm trong danh sách chia của khoản chi cũ không
             ParticipantInput(
                 userId = member.userId,
                 displayName = member.displayName,
@@ -1004,6 +1011,7 @@ class TransactionViewModel(
         }
     }
 
+    // Gọi SplitCalculationEngine tính toán và kiểm tra tính hợp lệ của phương án chia tiền hiện tại
     private fun recomputeValidation(state: ExpenseDraftUiState): ExpenseDraftUiState {
         val validMemberIds = state.members
             .map { it.userId }
@@ -1018,29 +1026,33 @@ class TransactionViewModel(
         return state.copy(validationResult = validation)
     }
 
+    // Chuyển SplitMethod (domain) sang EngineSplitMode (bộ tính toán)
     private fun SplitMethod.toEngineMode(): EngineSplitMode = when (this) {
         SplitMethod.EQUAL -> EngineSplitMode.EQUAL
         SplitMethod.PERCENTAGE -> EngineSplitMode.PERCENTAGE
         SplitMethod.CUSTOM -> EngineSplitMode.CUSTOM
     }
 
+    // Chuyển EngineSplitMode (bộ tính toán) sang SplitMethod (domain)
     private fun EngineSplitMode.toDomainMethod(): SplitMethod = when (this) {
         EngineSplitMode.EQUAL -> SplitMethod.EQUAL
         EngineSplitMode.PERCENTAGE -> SplitMethod.PERCENTAGE
         EngineSplitMode.CUSTOM -> SplitMethod.CUSTOM
     }
 
+    // Định dạng số % gọn để hiển thị trong ô nhập (bỏ số 0 dư thừa; <= 0 thì trả về chuỗi rỗng)
     private fun formatEditablePercent(percentage: Double): String {
         if (percentage <= 0.0) return ""
         val bd = BigDecimal.valueOf(percentage).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros()
         return bd.toPlainString()
     }
 
+    // Định dạng số tiền tùy chỉnh để hiển thị trong ô nhập (<= 0 thì trả về chuỗi rỗng)
     private fun formatEditableAmount(amount: Long): String {
         return if (amount <= 0L) "" else amount.toString()
     }
 
-    companion object {
+    companion object { // Factory giúp khởi tạo TransactionViewModel kèm GroupRepository và TransactionRepository
         fun factory(
             groupRepository: GroupRepository,
             transactionRepository: TransactionRepository
