@@ -1,7 +1,5 @@
 package com.example.nhoms8
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,25 +25,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
-import androidx.compose.material.icons.automirrored.rounded.TrendingDown
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.AddCard
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -53,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,13 +63,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.nhoms8.core.designsystem.FundCard
 import com.example.nhoms8.core.designsystem.GlassCard
 import com.example.nhoms8.core.designsystem.GradientCard
 import com.example.nhoms8.core.designsystem.OrganicBackground
-import com.example.nhoms8.core.designsystem.SpendlyButton
-import com.example.nhoms8.core.designsystem.budgetHealthZone
-import com.example.nhoms8.core.designsystem.BudgetHealthZone
 import com.example.nhoms8.core.designsystem.spendlyGlassSurface
 import com.example.nhoms8.ui.theme.SpendlyIndigo
 import com.example.nhoms8.ui.theme.SpendlyLavender
@@ -86,7 +78,6 @@ import com.example.nhoms8.ui.theme.SpendlyTheme
 import com.example.nhoms8.ui.theme.spendlyColors
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.rememberHazeState
-import kotlin.math.roundToInt
 
 /**
  * Các Tab của thanh điều hướng đáy (Bottom Navigation)
@@ -131,13 +122,11 @@ data class HomeFundItem(
 /**
  * 07 · Màn hình Tổng quan V2 (Home / Dashboard Screen)
  * Phong cách Spendly Lavender / Organic / Haze 2.1.0 Glassmorphism:
- * 1. Top greeting header + active group pill + glass notification button
- * 2. Hero GradientCard với số dư, Thu/Chi, mini-pill Nợ/Được trả & thanh tiến độ ngân sách
- * 3. Hàng 5 tác vụ nhanh GlassCard (Thêm chi, Nạp thu, Đối soát, Báo cáo, Các quỹ)
- * 4. Khối "Quỹ của tôi" dùng FundCard + BudgetProgressRing
- * 5. Thẻ gợi ý FinSprout AI + nút "Hỏi AI"
- * 6. Danh sách "Giao dịch gần đây" GlassCard + "Xem tất cả"
+ * 1. Top greeting header + glass notification button
+ * 2. Hero GradientCard tối giản hiển thị số dư tài khoản MockBank (VND + quy đổi Token, STK, chủ TK)
+ * 3. Lưới 2x2 gồm 4 chức năng lớn GlassCard (Thêm chi, Nạp thu, Đối soát, Báo cáo)
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun HomeScreen(
     userName: String = "Lê Văn Hùng",
@@ -167,12 +156,16 @@ fun HomeScreen(
     onGroupsClicked: () -> Unit = {},
     onFundClicked: (String) -> Unit = {},
     onSettlementClicked: () -> Unit = {},
-    onBudgetsClicked: () -> Unit = {}
+    onBudgetsClicked: () -> Unit = {},
+    bankAccountNumber: String = "",
+    bankOwnerName: String = "",
+    bankBalanceVndFormatted: String = "",
+    bankTokenBalanceFormatted: String = "",
+    isBankLoading: Boolean = false,
+    bankErrorMessage: String? = null,
+    onRefreshBankClicked: () -> Unit = {},
+    onManageBankClicked: () -> Unit = {}
 ) {
-    @Suppress("UNUSED_EXPRESSION")
-    onSplitBillClicked
-
-    val colors = MaterialTheme.spendlyColors
     val hazeState = rememberHazeState()
     var selectedTab by remember { mutableStateOf(BottomNavTab.HOME) }
 
@@ -198,66 +191,31 @@ fun HomeScreen(
                 HomeGreetingHeader(
                     userName = userName,
                     userInitials = userInitials,
-                    groupName = groupName,
                     hazeState = hazeState,
-                    onGroupPillClicked = onMembersClicked,
                     onNotificationClicked = onNotificationClicked
                 )
 
-                // 2. HERO GRADIENT BALANCE CARD
-                HeroBalanceCardV2(
-                    totalBalance = totalBalance,
-                    monthLabel = monthLabel,
-                    depositedAmount = depositedAmount,
-                    spentAmount = spentAmount,
-                    youOweFormatted = youOweFormatted,
-                    youAreOwedFormatted = youAreOwedFormatted,
-                    budgetUsageRatio = budgetUsageRatio,
-                    onCardClicked = onReportsClicked,
-                    onSettlementClicked = onSettlementClicked,
-                    onBudgetsClicked = onBudgetsClicked
+                // 2. HERO MOCKBANK BALANCE CARD (PURPLE GRADIENT)
+                MockBankHeroBalanceCard(
+                    bankAccountNumber = bankAccountNumber,
+                    bankOwnerName = bankOwnerName.ifBlank { userName },
+                    bankBalanceVndFormatted = bankBalanceVndFormatted,
+                    bankTokenBalanceFormatted = bankTokenBalanceFormatted,
+                    isLoading = isBankLoading,
+                    errorMessage = bankErrorMessage,
+                    onManageClicked = onManageBankClicked
                 )
 
-                // 3. 5 QUICK ACTIONS ROW
-                HomeQuickActionsRow(
+                // 3. FEATURE GRID (2x2 LARGE ACTION TILES)
+                HomeQuickActionsGrid(
                     hazeState = hazeState,
                     onAddExpenseClicked = onAddExpenseClicked,
                     onTopUpFundClicked = onTopUpFundClicked,
                     onSettlementClicked = onSettlementClicked,
-                    onReportsClicked = onReportsClicked,
-                    onGroupsClicked = onGroupsClicked
+                    onReportsClicked = onReportsClicked
                 )
 
-                // 4. "QUỸ CỦA TÔI" SECTION
-                HomeFundsSection(
-                    groupName = groupName,
-                    totalBalance = totalBalance,
-                    transactionCount = recentTransactions.size,
-                    budgetUsageRatio = budgetUsageRatio,
-                    fundsList = fundsList,
-                    hazeState = hazeState,
-                    onGroupsClicked = onGroupsClicked,
-                    onFundClicked = onFundClicked,
-                    onActiveGroupClicked = onMembersClicked
-                )
-
-                // 5. "FINSPROUT AI GỢI Ý" GLASS CARD
-                FinSproutSuggestionCard(
-                    suggestionText = aiSuggestionText,
-                    budgetUsageRatio = budgetUsageRatio,
-                    hazeState = hazeState,
-                    onChatbotClicked = onChatbotClicked
-                )
-
-                // 6. "GIAO DỊCH GẦN ĐÂY" GLASS CARD
-                RecentTransactionsSection(
-                    transactions = recentTransactions,
-                    hazeState = hazeState,
-                    onViewAllClicked = onViewAllTransactionsClicked,
-                    onTransactionClicked = onTransactionClicked
-                )
-
-                // 7. BOTTOM SPACER FOR OVERLAID 5-TAB SPENDLY BOTTOM BAR
+                // 4. BOTTOM SPACER FOR OVERLAID 5-TAB SPENDLY BOTTOM BAR
                 if (showBottomBar) {
                     Spacer(modifier = Modifier.height(14.dp))
                 } else {
@@ -284,9 +242,7 @@ fun HomeScreen(
 private fun HomeGreetingHeader(
     userName: String,
     userInitials: String,
-    groupName: String,
     hazeState: HazeState,
-    onGroupPillClicked: () -> Unit,
     onNotificationClicked: () -> Unit
 ) {
     val colors = MaterialTheme.spendlyColors
@@ -320,46 +276,14 @@ private fun HomeGreetingHeader(
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Xin chào, $userName",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Row(
-                    modifier = Modifier
-                        .clip(Pill)
-                        .background(colors.lavenderContainer.copy(alpha = if (colors.isDark) 0.55f else 0.90f))
-                        .border(
-                            width = 1.dp,
-                            color = colors.primaryLavender.copy(alpha = 0.25f),
-                            shape = Pill
-                        )
-                        .clickable(role = Role.Button, onClick = onGroupPillClicked)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AccountBalanceWallet,
-                        contentDescription = null,
-                        tint = colors.onLavenderContainer,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = groupName,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.onLavenderContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            Text(
+                text = "Xin chào, $userName",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
         }
 
         Spacer(modifier = Modifier.width(10.dp))
@@ -386,325 +310,505 @@ private fun HomeGreetingHeader(
 }
 
 @Composable
-private fun HeroBalanceCardV2(
-    totalBalance: String,
-    monthLabel: String,
-    depositedAmount: String,
-    spentAmount: String,
-    youOweFormatted: String,
-    youAreOwedFormatted: String,
-    budgetUsageRatio: Float,
-    onCardClicked: () -> Unit,
-    onSettlementClicked: () -> Unit,
-    onBudgetsClicked: () -> Unit
+private fun MockBankHeroBalanceCard(
+    bankAccountNumber: String,
+    bankOwnerName: String,
+    bankBalanceVndFormatted: String,
+    bankTokenBalanceFormatted: String,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onManageClicked: () -> Unit
 ) {
-    val clampedRatio = budgetUsageRatio.coerceIn(0f, 1f)
-    val animatedProgress by animateFloatAsState(
-        targetValue = clampedRatio,
-        animationSpec = tween(durationMillis = 550),
-        label = "home_budget_progress"
-    )
-    val progressPercent = (budgetUsageRatio.coerceAtLeast(0f) * 100f).roundToInt()
-    val barFillColor = when (budgetHealthZone(budgetUsageRatio)) {
-        BudgetHealthZone.HEALTHY -> Color(0xFF9DE6CC)
-        BudgetHealthZone.CAUTION -> Color(0xFFFAD17C)
-        BudgetHealthZone.CRITICAL -> Color(0xFFFFB2B2)
-    }
+    val isLinked = bankAccountNumber.isNotBlank()
+    var isBalanceHidden by rememberSaveable { mutableStateOf(false) }
 
     GradientCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(SpendlyShapeTokens.CardLarge)
-            .clickable(onClick = onCardClicked),
+            .clickable(role = Role.Button, onClick = onManageClicked),
         contentPadding = PaddingValues(20.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Tổng quỹ hiện tại",
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = Color.White.copy(alpha = 0.85f)
-            )
+        if (isLinked) {
+            val hasSyncedBalance = bankBalanceVndFormatted.isNotBlank()
 
-            Box(
-                modifier = Modifier
-                    .clip(Pill)
-                    .background(Color.White.copy(alpha = 0.18f))
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), Pill)
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = monthLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Text(
-            text = totalBalance,
-            style = SpendlyTextStyles.moneyHero,
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Thu / Chi metrics
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            HeroCashflowColumn(
-                label = "THU VÀO",
-                amount = depositedAmount,
-                icon = Icons.Rounded.ArrowDownward,
-                badgeTint = Color(0xFF9DE6CC),
-                modifier = Modifier.weight(1f)
-            )
-            HeroCashflowColumn(
-                label = "CHI RA",
-                amount = spentAmount,
-                icon = Icons.Rounded.ArrowUpward,
-                badgeTint = Color(0xFFFFB8B8),
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Two glass mini-pills: Bạn đang nợ & Được trả
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            HeroDebtMiniPill(
-                label = "Bạn đang nợ: $youOweFormatted",
-                icon = Icons.AutoMirrored.Rounded.TrendingDown,
-                accentColor = Color(0xFFFFC1C1),
-                onClick = onSettlementClicked,
-                modifier = Modifier.weight(1f)
-            )
-            HeroDebtMiniPill(
-                label = "Được trả: $youAreOwedFormatted",
-                icon = Icons.AutoMirrored.Rounded.TrendingUp,
-                accentColor = Color(0xFFA7F0D6),
-                onClick = onSettlementClicked,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Subtle budget progress bar (clickable -> onBudgetsClicked)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.12f))
-                .clickable(role = Role.Button, onClick = onBudgetsClicked)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+            // Header: Icon + tiêu đề MockBank + nút ẩn/hiện số dư
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Ngân sách tháng",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.90f)
-                )
-                Text(
-                    text = "$progressPercent% đã dùng",
-                    style = SpendlyTextStyles.moneyCaption.copy(fontWeight = FontWeight.SemiBold),
-                    color = barFillColor
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(Pill)
-                    .background(Color.White.copy(alpha = 0.22f))
-            ) {
-                if (animatedProgress > 0f) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(animatedProgress)
-                            .height(6.dp)
-                            .clip(Pill)
-                            .background(barFillColor)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalance,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Text(
+                        text = "Số dư tài khoản MockBank",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                            .clickable(
+                                role = Role.Button,
+                                onClick = { isBalanceHidden = !isBalanceHidden }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isBalanceHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (isBalanceHidden) "Hiện số dư" else "Ẩn số dư",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Số dư chính (VND làm chữ lớn)
+            when {
+                isBalanceHidden -> {
+                    Text(
+                        text = "•••••••• đ",
+                        style = SpendlyTextStyles.moneyHero,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                hasSyncedBalance -> {
+                    Text(
+                        text = bankBalanceVndFormatted,
+                        style = SpendlyTextStyles.moneyHero,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                isLoading -> {
+                    Text(
+                        text = "Đang đồng bộ...",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                else -> {
+                    Text(
+                        text = "-- đ",
+                        style = SpendlyTextStyles.moneyHero,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun HeroCashflowColumn(
-    label: String,
-    amount: String,
-    icon: ImageVector,
-    badgeTint: Color,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.12f))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(badgeTint.copy(alpha = 0.22f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = badgeTint,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Column {
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Dòng quy đổi Token (1 Token = 10 đ) hoặc trạng thái đồng bộ
+            when {
+                isBalanceHidden -> {
+                    Text(
+                        text = "≈ •••• Token  ·  1 Token = 10 đ",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                hasSyncedBalance -> {
+                    val tokenLabel = bankTokenBalanceFormatted.ifBlank { "0" }
+                    Text(
+                        text = "≈ $tokenLabel Token  ·  1 Token = 10 đ",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                !errorMessage.isNullOrBlank() -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = Color(0xFFFFD6D6),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFFE0E0),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                isLoading -> {
+                    Text(
+                        text = "Đang kết nối máy chủ MockBank...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                else -> {
+                    Text(
+                        text = "Chạm vào thẻ để kiểm tra số dư MockBank",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Cảnh báo nhẹ nếu làm mới thất bại nhưng vẫn đang hiển thị số dư cũ
+            if (hasSyncedBalance && !errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = Color(0xFFFFD6D6),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFFFE0E0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Khung thông tin STK & Chủ tài khoản
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "SỐ TÀI KHOẢN",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = Color.White.copy(alpha = 0.76f)
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "********",
+                        style = SpendlyTextStyles.moneySmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.5.sp
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(28.dp)
+                        .background(Color.White.copy(alpha = 0.24f))
+                )
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "CHỦ TÀI KHOẢN",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = Color.White.copy(alpha = 0.76f)
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = bankOwnerName,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Nút thao tác: Quản lý / Nạp thẻ
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.24f))
+                    .border(1.dp, Color.White.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                    .clickable(role = Role.Button, onClick = onManageClicked)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddCard,
+                    contentDescription = "Quản lý và nạp thẻ MockBank",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Quản lý / Nạp thẻ",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        } else {
+            // Trạng thái chưa liên kết tài khoản MockBank
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalance,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Text(
+                        text = "Tài khoản MockBank",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(Pill)
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), Pill)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Chưa liên kết",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    letterSpacing = 0.5.sp
-                ),
-                color = Color.White.copy(alpha = 0.78f)
+                text = "Chưa liên kết ngân hàng",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = Color.White
             )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             Text(
-                text = amount,
-                style = SpendlyTextStyles.moneySmall.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                text = "Liên kết tài khoản MockBank để hiển thị số dư thực tế, nạp thử Token và thanh toán QR nhanh trên Spendly.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.88f)
             )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.24f))
+                    .border(1.dp, Color.White.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                    .clickable(role = Role.Button, onClick = onManageClicked)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Link,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Liên kết tài khoản MockBank",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun HeroDebtMiniPill(
-    label: String,
-    icon: ImageVector,
-    accentColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .clip(Pill)
-            .background(Color.White.copy(alpha = 0.16f))
-            .border(1.dp, Color.White.copy(alpha = 0.24f), Pill)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = accentColor,
-            modifier = Modifier.size(14.dp)
-        )
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-            text = label,
-            style = SpendlyTextStyles.moneyCaption.copy(
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            ),
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun HomeQuickActionsRow(
+private fun HomeQuickActionsGrid(
     hazeState: HazeState,
     onAddExpenseClicked: () -> Unit,
     onTopUpFundClicked: () -> Unit,
     onSettlementClicked: () -> Unit,
-    onReportsClicked: () -> Unit,
-    onGroupsClicked: () -> Unit
+    onReportsClicked: () -> Unit
 ) {
     val colors = MaterialTheme.spendlyColors
 
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        QuickActionGlassTile(
-            title = "Thêm chi",
-            icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-            iconTint = colors.coralDeep,
-            iconBg = colors.coralContainer,
-            hazeState = hazeState,
-            onClick = onAddExpenseClicked,
-            modifier = Modifier.weight(1f)
+        Text(
+            text = "Chức năng chính",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = colors.textPrimary
         )
-        QuickActionGlassTile(
-            title = "Nạp thu",
-            icon = Icons.Rounded.AddCard,
-            iconTint = colors.mintDeep,
-            iconBg = colors.mintContainer,
-            hazeState = hazeState,
-            onClick = onTopUpFundClicked,
-            modifier = Modifier.weight(1f)
-        )
-        QuickActionGlassTile(
-            title = "Đối soát",
-            icon = Icons.Rounded.SwapHoriz,
-            iconTint = colors.deepLavender,
-            iconBg = colors.lavenderContainer,
-            hazeState = hazeState,
-            onClick = onSettlementClicked,
-            modifier = Modifier.weight(1f)
-        )
-        QuickActionGlassTile(
-            title = "Báo cáo",
-            icon = Icons.Rounded.BarChart,
-            iconTint = colors.sky,
-            iconBg = colors.sky.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
-            hazeState = hazeState,
-            onClick = onReportsClicked,
-            modifier = Modifier.weight(1f)
-        )
-        QuickActionGlassTile(
-            title = "Các quỹ",
-            icon = Icons.Rounded.AccountBalanceWallet,
-            iconTint = colors.amberDeep,
-            iconBg = colors.amberContainer,
-            hazeState = hazeState,
-            onClick = onGroupsClicked,
-            modifier = Modifier.weight(1f)
-        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            QuickActionGlassTile(
+                title = "Thêm chi",
+                subtitle = "Ghi khoản chi mới",
+                icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                iconTint = colors.coralDeep,
+                iconBg = colors.coralContainer,
+                hazeState = hazeState,
+                onClick = onAddExpenseClicked,
+                modifier = Modifier.weight(1f)
+            )
+            QuickActionGlassTile(
+                title = "Nạp thu",
+                subtitle = "Nạp tiền vào quỹ",
+                icon = Icons.Rounded.AddCard,
+                iconTint = colors.mintDeep,
+                iconBg = colors.mintContainer,
+                hazeState = hazeState,
+                onClick = onTopUpFundClicked,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            QuickActionGlassTile(
+                title = "Đối soát",
+                subtitle = "Công nợ & thanh toán",
+                icon = Icons.Rounded.SwapHoriz,
+                iconTint = colors.deepLavender,
+                iconBg = colors.lavenderContainer,
+                hazeState = hazeState,
+                onClick = onSettlementClicked,
+                modifier = Modifier.weight(1f)
+            )
+            QuickActionGlassTile(
+                title = "Báo cáo",
+                subtitle = "Biểu đồ thu chi",
+                icon = Icons.Rounded.BarChart,
+                iconTint = colors.sky,
+                iconBg = colors.sky.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
+                hazeState = hazeState,
+                onClick = onReportsClicked,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
 @Composable
 private fun QuickActionGlassTile(
     title: String,
+    subtitle: String,
     icon: ImageVector,
     iconTint: Color,
     iconBg: Color,
@@ -719,17 +823,17 @@ private fun QuickActionGlassTile(
             .clickable(role = Role.Button, onClick = onClick),
         hazeState = hazeState,
         shape = CardMedium,
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 24.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(18.dp))
                     .background(iconBg),
                 contentAlignment = Alignment.Center
             ) {
@@ -737,367 +841,36 @@ private fun QuickActionGlassTile(
                     imageVector = icon,
                     contentDescription = title,
                     tint = iconTint,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = colors.textPrimary,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeFundsSection(
-    groupName: String,
-    totalBalance: String,
-    transactionCount: Int,
-    budgetUsageRatio: Float,
-    fundsList: List<HomeFundItem>,
-    hazeState: HazeState,
-    onGroupsClicked: () -> Unit,
-    onFundClicked: (String) -> Unit,
-    onActiveGroupClicked: () -> Unit
-) {
-    val colors = MaterialTheme.spendlyColors
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Quỹ của tôi",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary
-            )
-
-            Row(
-                modifier = Modifier
-                    .clip(Pill)
-                    .clickable(role = Role.Button, onClick = onGroupsClicked)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Xem tất cả",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.deepLavender
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.deepLavender,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        if (fundsList.isNotEmpty()) {
-            fundsList.take(3).forEach { fund ->
-                FundCard(
-                    fundName = fund.name,
-                    balanceFormatted = fund.balanceFormatted,
-                    memberCount = fund.memberCount,
-                    transactionCount = fund.transactionCount,
-                    budgetRatio = fund.budgetRatio,
-                    hazeState = hazeState,
-                    onClick = { onFundClicked(fund.groupId) }
-                )
-            }
-        } else {
-            FundCard(
-                fundName = groupName,
-                subtitle = "Quỹ đang hoạt động",
-                balanceFormatted = totalBalance,
-                memberCount = 4,
-                transactionCount = transactionCount,
-                budgetRatio = budgetUsageRatio,
-                hazeState = hazeState,
-                onClick = onActiveGroupClicked
-            )
-        }
-    }
-}
-
-@Composable
-private fun FinSproutSuggestionCard(
-    suggestionText: String?,
-    budgetUsageRatio: Float,
-    hazeState: HazeState,
-    onChatbotClicked: () -> Unit
-) {
-    val colors = MaterialTheme.spendlyColors
-    val resolvedTip = suggestionText?.takeIf { it.isNotBlank() } ?: when {
-        budgetUsageRatio >= 0.80f ->
-            "Chi tiêu đã vượt ${(budgetUsageRatio * 100f).roundToInt()}% ngân sách. Hãy hỏi FinSprout AI cách cân đối lại nhé!"
-        budgetUsageRatio > 0f ->
-            "Tiến độ ngân sách tháng đang ở mức ổn định (${(budgetUsageRatio * 100f).roundToInt()}%). Thử nhập nhanh chi tiêu bằng giọng nói/chat cùng FinSprout!"
-        else ->
-            "Nhập nhanh khoản chi bằng ngôn ngữ tự nhiên hoặc nhờ FinSprout tóm tắt tình hình quỹ chỉ trong 1 chạm."
-    }
-
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        hazeState = hazeState,
-        tintColor = colors.lavenderContainer.copy(alpha = if (colors.isDark) 0.36f else 0.72f),
-        contentPadding = PaddingValues(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(SpendlyLavender, SpendlyLavenderDeep)
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = "FinSprout AI",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "FinSprout AI Gợi ý",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.textPrimary
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(colors.mintDeep)
-                    )
-                }
-                Text(
-                    text = resolvedTip,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            SpendlyButton(
-                text = "Hỏi AI",
-                onClick = onChatbotClicked,
-                height = 38.dp
-            )
-        }
-    }
-}
-
-@Composable
-private fun RecentTransactionsSection(
-    transactions: List<RecentTransaction>,
-    hazeState: HazeState,
-    onViewAllClicked: () -> Unit,
-    onTransactionClicked: (RecentTransaction) -> Unit
-) {
-    val colors = MaterialTheme.spendlyColors
-
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        hazeState = hazeState,
-        contentPadding = PaddingValues(18.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Giao dịch gần đây",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = colors.textPrimary
-            )
-
-            Row(
-                modifier = Modifier
-                    .clip(Pill)
-                    .clickable(role = Role.Button, onClick = onViewAllClicked)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Xem tất cả",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.deepLavender
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.deepLavender,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        if (transactions.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(colors.lavenderContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ReceiptLong,
-                        contentDescription = null,
-                        tint = colors.onLavenderContainer,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
                 Text(
-                    text = "Chưa có giao dịch nào trong quỹ",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "Bấm 'Thêm chi' hoặc 'Nạp thu' để bắt đầu ghi chép",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            transactions.forEachIndexed { index, item ->
-                HomeTransactionRow(
-                    transaction = item,
-                    onClick = { onTransactionClicked(item) }
-                )
-                if (index < transactions.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 10.dp),
-                        thickness = 0.8.dp,
-                        color = colors.divider.copy(alpha = 0.7f)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeTransactionRow(
-    transaction: RecentTransaction,
-    onClick: () -> Unit
-) {
-    val colors = MaterialTheme.spendlyColors
-
-    val iconVector = when (transaction.iconType) {
-        TransactionIconType.GROCERY -> Icons.Rounded.ShoppingBag
-        TransactionIconType.INTERNET -> Icons.Rounded.Wifi
-        TransactionIconType.DEPOSIT -> Icons.Rounded.ArrowDownward
-    }
-    val iconBg = when {
-        transaction.isIncome -> colors.mintContainer
-        transaction.iconType == TransactionIconType.INTERNET -> colors.lavenderContainer
-        else -> colors.coralContainer
-    }
-    val iconTint = when {
-        transaction.isIncome -> colors.mintDeep
-        transaction.iconType == TransactionIconType.INTERNET -> colors.onLavenderContainer
-        else -> colors.coralDeep
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(iconBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = iconVector,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = transaction.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
                     color = colors.textPrimary,
+                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = transaction.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 12.sp
+                    ),
                     color = colors.textMuted,
+                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
-
-        Spacer(modifier = Modifier.width(10.dp))
-
-        Text(
-            text = transaction.amountFormatted,
-            style = SpendlyTextStyles.moneySmall.copy(fontWeight = FontWeight.Bold),
-            color = if (transaction.isIncome) colors.mintDeep else colors.coralDeep,
-            maxLines = 1
-        )
     }
 }
 
@@ -1234,6 +1007,10 @@ fun HomeScreenPreview() {
             youOweFormatted = "232.500 đ",
             youAreOwedFormatted = "637.500 đ",
             budgetUsageRatio = 0.42f,
+            bankAccountNumber = "MB00100024",
+            bankOwnerName = "Lê Văn Hùng",
+            bankBalanceVndFormatted = "500.000 đ",
+            bankTokenBalanceFormatted = "50.000",
             fundsList = listOf(
                 HomeFundItem(
                     groupId = "g1",

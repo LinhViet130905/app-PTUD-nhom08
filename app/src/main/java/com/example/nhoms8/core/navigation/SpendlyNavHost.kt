@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +61,8 @@ import com.example.nhoms8.algorithm.FintechAlgorithm
 import com.example.nhoms8.core.designsystem.SpendlyBottomBar
 import com.example.nhoms8.core.designsystem.SpendlyTab
 import com.example.nhoms8.data.SpendlyServiceLocator
+import com.example.nhoms8.data.bank.MockBankAccount
+import com.example.nhoms8.data.bank.MockBankRepository
 import com.example.nhoms8.domain.model.GroupRole
 import com.example.nhoms8.domain.model.RecordStatus
 import com.example.nhoms8.domain.model.SpendlyCategory
@@ -68,6 +71,7 @@ import com.example.nhoms8.feature.auth.ForgotPasswordScreen
 import com.example.nhoms8.feature.bank.FundDisbursementScreen
 import com.example.nhoms8.feature.bank.FundQrReceiveScreen
 import com.example.nhoms8.feature.bank.LinkBankAccountScreen
+import com.example.nhoms8.feature.bank.formatMockBankTokens
 import com.example.nhoms8.feature.budgets.BudgetManagementScreen
 import com.example.nhoms8.feature.budgets.BudgetViewModel
 import com.example.nhoms8.feature.chatbot.FinSproutChatPopup
@@ -173,6 +177,12 @@ fun SpendlyNavHost(
     var showAddSheet by remember { mutableStateOf(false) }
     var isChatPopupOpen by remember { mutableStateOf(false) }
 
+    // Trạng thái số dư tài khoản MockBank hiển thị trên thẻ tím Trang chủ
+    var homeBankAccount by remember { mutableStateOf<MockBankAccount?>(null) }
+    var isHomeBankLoading by remember { mutableStateOf(false) }
+    var homeBankErrorMessage by remember { mutableStateOf<String?>(null) }
+    var homeBankRefreshTrigger by remember { mutableIntStateOf(0) }
+
     // Trạng thái bộ lọc Lịch sử giao dịch & Báo cáo tài chính
     val defaultMonthYearLabel = remember { "${currentMonthLabel()}/${currentYear()}" }
     var historySearchQuery by rememberSaveable { mutableStateOf("") }
@@ -227,6 +237,35 @@ fun SpendlyNavHost(
     val selectedTopLevelTab = SpendlyRoutes.tabForRoute(currentRoute)
     val unreadNotificationsCount = notifications.count { !it.isRead }
         .coerceAtLeast(spendTogetherUiState.unreadNotificationsCount)
+
+    // Tự động đồng bộ số dư MockBank cho thẻ tím Trang chủ khi mở HOME, đổi tài khoản, hoặc bấm Làm mới
+    LaunchedEffect(currentRoute, currentUser.bankAccountNumber, homeBankRefreshTrigger) {
+        val accountNumber = currentUser.bankAccountNumber.trim()
+        if (accountNumber.isBlank()) {
+            homeBankAccount = null
+            isHomeBankLoading = false
+            homeBankErrorMessage = null
+            return@LaunchedEffect
+        }
+        if (homeBankAccount?.accountNumber?.equals(accountNumber, ignoreCase = true) == false) {
+            homeBankAccount = null
+        }
+        if (currentRoute != SpendlyRoutes.HOME) {
+            return@LaunchedEffect
+        }
+        isHomeBankLoading = true
+        homeBankErrorMessage = null
+        SpendlyServiceLocator.mockBankRepository.init(context)
+        SpendlyServiceLocator.mockBankRepository.getAccount(accountNumber)
+            .onSuccess { account ->
+                homeBankAccount = account
+                homeBankErrorMessage = null
+            }
+            .onFailure { err ->
+                homeBankErrorMessage = err.message ?: "Không thể tải số dư MockBank"
+            }
+        isHomeBankLoading = false
+    }
 
     fun navigateToTopLevelTab(route: String) {
         navController.navigate(route) {
@@ -609,6 +648,25 @@ fun SpendlyNavHost(
                         groupName = displayGroupName
                     )
 
+                    val linkedBankNumber = currentUser.bankAccountNumber.trim()
+                    val matchedHomeBankAccount = homeBankAccount?.takeIf {
+                        linkedBankNumber.isNotBlank() &&
+                            it.accountNumber.equals(linkedBankNumber, ignoreCase = true)
+                    }
+                    val homeBankOwnerName = matchedHomeBankAccount?.ownerName?.ifBlank { currentUser.bankOwnerName }
+                        ?: currentUser.bankOwnerName.ifBlank { displayUserName }
+                    val homeBankVndFormatted = matchedHomeBankAccount?.let { account ->
+                        val resolvedVnd = if (account.vndBalance > 0L || account.tokenBalance == 0.0) {
+                            account.vndBalance
+                        } else {
+                            MockBankRepository.tokensToVnd(account.tokenBalance)
+                        }
+                        FintechAlgorithm.formatVnd(resolvedVnd)
+                    }.orEmpty()
+                    val homeBankTokenFormatted = matchedHomeBankAccount?.let { account ->
+                        formatMockBankTokens(account.tokenBalance)
+                    }.orEmpty()
+
                     HomeScreen(
                         userName = displayUserName,
                         userInitials = displayUserInitials,
@@ -691,6 +749,29 @@ fun SpendlyNavHost(
                                 navController.navigate(SpendlyRoutes.budgets(gId))
                             } else {
                                 navigateToTopLevelTab(SpendlyRoutes.GROUPS)
+                            }
+                        },
+                        bankAccountNumber = linkedBankNumber,
+                        bankOwnerName = homeBankOwnerName,
+                        bankBalanceVndFormatted = homeBankVndFormatted,
+                        bankTokenBalanceFormatted = homeBankTokenFormatted,
+                        isBankLoading = isHomeBankLoading,
+                        bankErrorMessage = homeBankErrorMessage,
+                        onRefreshBankClicked = {
+                            if (linkedBankNumber.isNotBlank()) {
+                                homeBankRefreshTrigger += 1
+                            }
+                        },
+                        onManageBankClicked = {
+                            if (currentUser.uid.isBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    "Vui lòng đăng nhập để liên kết tài khoản ngân hàng",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                navController.navigate(SpendlyRoutes.LOGIN)
+                            } else {
+                                navController.navigate(SpendlyRoutes.LINK_BANK)
                             }
                         }
                     )
